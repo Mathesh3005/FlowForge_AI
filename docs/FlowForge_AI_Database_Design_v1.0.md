@@ -1,0 +1,988 @@
+# FlowForge AI --- Database Design Document
+
+**Version:** 1.0\
+**Status:** Draft for review\
+**Date:** 05 December 2026\
+**Related documents:** `docs/PRD.md`, `docs/SRS.md`, `docs/TRD.md`
+
+------------------------------------------------------------------------
+
+## 1. Purpose and Scope
+
+This document defines the initial relational data model for FlowForge AI
+using PostgreSQL 18. It provides:
+
+-   Entity Relationship Diagram (ERD)
+-   Core entities, attributes, primary keys, and foreign keys
+-   Tenant-isolation strategy
+-   Constraints and indexes
+-   Transaction and data-integrity rules
+-   Migration and implementation sequence
+
+The design supports the initial product workflows: Employee Leave
+Approval, Expense Reimbursement, and Document Approval.
+
+This is a logical and initial physical design. Exact column lengths,
+indexes, and constraints may be refined during implementation, but
+changes must remain consistent with the SRS and TRD.
+
+## 2. Database Design Principles
+
+1.  PostgreSQL is the authoritative store for transactional business
+    data.
+2.  A user identity is global; membership, roles, and business records
+    are tenant-scoped.
+3.  Every tenant-owned record carries `tenant_id`, directly or through a
+    strictly enforced parent relationship.
+4.  Published workflow versions are immutable.
+5.  A workflow instance is permanently associated with the workflow
+    version used to start it.
+6.  Workflow state transitions are performed by backend services inside
+    transactions.
+7.  Execution attempts are recorded separately from the logical step
+    execution.
+8.  Audit history is append-oriented; application code must not rewrite
+    historical audit events.
+9.  JSONB is used for versioned workflow configuration and flexible
+    input/output payloads, not as a replacement for relational
+    integrity.
+10. Schema changes are delivered through Flyway migrations.
+
+## 3. Entity Relationship Diagram
+
+The diagram below focuses on the core MVP entities. Optional AI,
+document, and asynchronous-processing tables are included where
+relevant.
+
+``` mermaid
+erDiagram
+    TENANTS ||--o{ TENANT_MEMBERSHIPS : has
+    USERS ||--o{ TENANT_MEMBERSHIPS : joins
+    TENANT_MEMBERSHIPS ||--o{ MEMBERSHIP_ROLES : assigned
+    ROLES ||--o{ MEMBERSHIP_ROLES : grants
+    ROLES ||--o{ ROLE_PERMISSIONS : contains
+    PERMISSIONS ||--o{ ROLE_PERMISSIONS : included
+
+    TENANTS ||--o{ EMPLOYEES : employs
+    TENANT_MEMBERSHIPS ||--o| EMPLOYEES : profile
+    EMPLOYEES ||--o{ EMPLOYEES : manages
+
+    TENANTS ||--o{ WORKFLOW_DEFINITIONS : owns
+    WORKFLOW_DEFINITIONS ||--o{ WORKFLOW_VERSIONS : versions
+    WORKFLOW_VERSIONS ||--o{ WORKFLOW_STEPS : defines
+    WORKFLOW_STEPS ||--o{ WORKFLOW_TRANSITIONS : source
+    WORKFLOW_STEPS ||--o{ WORKFLOW_TRANSITIONS : target
+
+    TENANTS ||--o{ WORKFLOW_INSTANCES : runs
+    WORKFLOW_VERSIONS ||--o{ WORKFLOW_INSTANCES : pinned_version
+    TENANT_MEMBERSHIPS ||--o{ WORKFLOW_INSTANCES : requested_by
+    WORKFLOW_INSTANCES ||--o{ STEP_EXECUTIONS : contains
+    WORKFLOW_STEPS ||--o{ STEP_EXECUTIONS : executes
+    STEP_EXECUTIONS ||--o{ STEP_ATTEMPTS : attempts
+    STEP_EXECUTIONS ||--o| APPROVAL_TASKS : may_create
+    APPROVAL_TASKS ||--o{ APPROVAL_DECISIONS : decisions
+    TENANT_MEMBERSHIPS ||--o{ APPROVAL_TASKS : assigned_to
+
+    TENANTS ||--o{ DOCUMENTS : owns
+    TENANT_MEMBERSHIPS ||--o{ DOCUMENTS : uploaded_by
+    DOCUMENTS ||--o{ DOCUMENT_CHUNKS : split_into
+
+    TENANTS ||--o{ NOTIFICATIONS : receives
+    TENANT_MEMBERSHIPS ||--o{ NOTIFICATIONS : recipient
+    TENANTS ||--o{ AUDIT_LOGS : records
+    TENANTS ||--o{ OUTBOX_EVENTS : publishes
+```
+
+### 3.1 Relationship notes
+
+-   A user may join multiple organizations through `tenant_memberships`.
+-   A tenant membership may be assigned one or more roles.
+-   An employee profile belongs to one tenant membership. A membership
+    does not have to represent an employee (for example, an external
+    auditor).
+-   A workflow definition has multiple versions; only one version is the
+    current published version at a time.
+-   Each workflow version owns its step definitions and transitions.
+-   Each workflow instance pins one published workflow version.
+-   A step execution represents one logical step within one workflow
+    instance. Individual retries are stored in `step_attempts`.
+-   An approval task is associated with the step execution that is
+    waiting for human input.
+-   Documents, chunks, notifications, audit events, and outbox events
+    are tenant-scoped.
+
+## 4. Naming and Data Conventions
+
+  -----------------------------------------------------------------------
+  Item                                Convention
+  ----------------------------------- -----------------------------------
+  Table names                         `snake_case`, plural
+
+  Column names                        `snake_case`
+
+  Primary key                         UUID, generated by application or
+                                      PostgreSQL
+
+  Foreign keys                        `<referenced_entity>_id`
+
+  Timestamps                          `TIMESTAMPTZ`, stored in UTC
+
+  Date-only values                    `DATE`
+
+  Flexible structured data            `JSONB`
+
+  Money                               `NUMERIC(19,4)` plus ISO currency
+                                      code
+
+  Status                              `VARCHAR` with database `CHECK`
+                                      constraint where stable
+
+  Soft deletion                       Only where business requirements
+                                      require it; do not soft-delete
+                                      execution history
+
+  Audit actor                         Tenant membership ID when actor
+                                      belongs to a tenant;
+                                      nullable/system actor metadata for
+                                      system events
+  -----------------------------------------------------------------------
+
+Use UUIDs consistently for externally addressable records. Do not expose
+sequential database IDs in public APIs.
+
+## 5. Core Identity and Tenant Tables
+
+### 5.1 `tenants`
+
+Represents an organization using FlowForge AI.
+
+  Column         Type           Rules
+  -------------- -------------- -------------------------------------------
+  `id`           UUID           PK
+  `name`         VARCHAR(160)   NOT NULL
+  `slug`         VARCHAR(100)   NOT NULL, UNIQUE
+  `status`       VARCHAR(20)    NOT NULL; `ACTIVE`, `SUSPENDED`, `CLOSED`
+  `created_at`   TIMESTAMPTZ    NOT NULL
+  `updated_at`   TIMESTAMPTZ    NOT NULL
+
+### 5.2 `users`
+
+Global login identity. Do not store tenant-specific job title, manager,
+or organization role here.
+
+  -----------------------------------------------------------------------
+  Column                  Type                    Rules
+  ----------------------- ----------------------- -----------------------
+  `id`                    UUID                    PK
+
+  `email`                 VARCHAR(320)            NOT NULL, UNIQUE;
+                                                  normalized to lowercase
+
+  `password_hash`         VARCHAR(255)            Nullable only if
+                                                  external identity login
+                                                  is supported
+
+  `display_name`          VARCHAR(160)            NOT NULL
+
+  `status`                VARCHAR(20)             NOT NULL; `ACTIVE`,
+                                                  `LOCKED`, `DISABLED`
+
+  `email_verified_at`     TIMESTAMPTZ             Nullable
+
+  `last_login_at`         TIMESTAMPTZ             Nullable
+
+  `created_at`            TIMESTAMPTZ             NOT NULL
+
+  `updated_at`            TIMESTAMPTZ             NOT NULL
+  -----------------------------------------------------------------------
+
+Passwords are stored only as adaptive password hashes. Never store
+plaintext passwords, reset tokens, or authentication secrets in this
+table.
+
+### 5.3 `tenant_memberships`
+
+Connects a global user to an organization.
+
+  -----------------------------------------------------------------------
+  Column                  Type                    Rules
+  ----------------------- ----------------------- -----------------------
+  `id`                    UUID                    PK
+
+  `tenant_id`             UUID                    FK → `tenants.id`, NOT
+                                                  NULL
+
+  `user_id`               UUID                    FK → `users.id`, NOT
+                                                  NULL
+
+  `membership_status`     VARCHAR(20)             NOT NULL; `INVITED`,
+                                                  `ACTIVE`, `SUSPENDED`,
+                                                  `REMOVED`
+
+  `joined_at`             TIMESTAMPTZ             Nullable until
+                                                  activated
+
+  `created_at`            TIMESTAMPTZ             NOT NULL
+
+  `updated_at`            TIMESTAMPTZ             NOT NULL
+  -----------------------------------------------------------------------
+
+Constraints: - `UNIQUE (tenant_id, user_id)` - `UNIQUE (tenant_id, id)`
+to support tenant-safe composite foreign keys.
+
+### 5.4 RBAC tables
+
+Use relational role and permission tables rather than hard-coding all
+authorization logic into frontend code.
+
+**`roles`**
+
+  -----------------------------------------------------------------------
+  Column                  Type                    Rules
+  ----------------------- ----------------------- -----------------------
+  `id`                    UUID                    PK
+
+  `tenant_id`             UUID                    FK → `tenants.id`;
+                                                  nullable only for
+                                                  explicitly global
+                                                  platform roles
+
+  `code`                  VARCHAR(80)             NOT NULL
+
+  `name`                  VARCHAR(120)            NOT NULL
+
+  `created_at`            TIMESTAMPTZ             NOT NULL
+  -----------------------------------------------------------------------
+
+**`permissions`**
+
+  Column          Type           Rules
+  --------------- -------------- ------------------
+  `id`            UUID           PK
+  `code`          VARCHAR(120)   NOT NULL, UNIQUE
+  `description`   VARCHAR(255)   Nullable
+
+**`membership_roles`**
+
+  Column                        Type          Rules
+  ----------------------------- ------------- ----------
+  `tenant_id`                   UUID          NOT NULL
+  `membership_id`               UUID          NOT NULL
+  `role_id`                     UUID          NOT NULL
+  `assigned_at`                 TIMESTAMPTZ   NOT NULL
+  `assigned_by_membership_id`   UUID          Nullable
+
+Primary key: `(membership_id, role_id)`. Add tenant-safe foreign keys to
+membership and tenant-owned role. A role assignment must never connect a
+membership in one tenant to a role owned by another tenant.
+
+**`role_permissions`**
+
+  Column            Type   Rules
+  ----------------- ------ ---------------------------------
+  `role_id`         UUID   FK → `roles.id`, NOT NULL
+  `permission_id`   UUID   FK → `permissions.id`, NOT NULL
+
+Primary key: `(role_id, permission_id)`.
+
+Suggested initial role codes: `ORG_OWNER`, `ORG_ADMIN`,
+`WORKFLOW_DESIGNER`, `MANAGER`, `EMPLOYEE`, `AUDITOR`. Platform
+administration should be modeled separately from tenant roles.
+
+### 5.5 `employees`
+
+Tenant-specific employee directory profile.
+
+  -----------------------------------------------------------------------
+  Column                  Type                    Rules
+  ----------------------- ----------------------- -----------------------
+  `id`                    UUID                    PK
+
+  `tenant_id`             UUID                    FK → `tenants.id`, NOT
+                                                  NULL
+
+  `membership_id`         UUID                    NOT NULL; unique within
+                                                  tenant
+
+  `employee_number`       VARCHAR(60)             NOT NULL
+
+  `department`            VARCHAR(120)            Nullable
+
+  `job_title`             VARCHAR(120)            Nullable
+
+  `manager_employee_id`   UUID                    Nullable,
+                                                  self-reference within
+                                                  same tenant
+
+  `employment_status`     VARCHAR(20)             NOT NULL; `ACTIVE`,
+                                                  `INACTIVE`, `ON_LEAVE`
+
+  `start_date`            DATE                    Nullable
+
+  `created_at`            TIMESTAMPTZ             NOT NULL
+
+  `updated_at`            TIMESTAMPTZ             NOT NULL
+  -----------------------------------------------------------------------
+
+Constraints: - `UNIQUE (tenant_id, membership_id)` -
+`UNIQUE (tenant_id, employee_number)` - Composite foreign key
+`(tenant_id, membership_id)` → `tenant_memberships(tenant_id, id)`. -
+Composite self-reference `(tenant_id, manager_employee_id)` →
+`employees(tenant_id, id)`.
+
+A manager relationship must not cross tenant boundaries.
+
+## 6. Workflow Definition Tables
+
+### 6.1 `workflow_definitions`
+
+Stable identity and metadata for a reusable workflow.
+
+  --------------------------------------------------------------------------------
+  Column                           Type                    Rules
+  -------------------------------- ----------------------- -----------------------
+  `id`                             UUID                    PK
+
+  `tenant_id`                      UUID                    FK → `tenants.id`, NOT
+                                                           NULL
+
+  `name`                           VARCHAR(180)            NOT NULL
+
+  `description`                    TEXT                    Nullable
+
+  `status`                         VARCHAR(20)             NOT NULL; `DRAFT`,
+                                                           `PUBLISHED`, `ARCHIVED`
+
+  `current_published_version_id`   UUID                    Nullable; points to a
+                                                           version belonging to
+                                                           this definition
+
+  `created_by_membership_id`       UUID                    NOT NULL
+
+  `created_at`                     TIMESTAMPTZ             NOT NULL
+
+  `updated_at`                     TIMESTAMPTZ             NOT NULL
+  --------------------------------------------------------------------------------
+
+Use a deferred or staged foreign-key migration for
+`current_published_version_id` if necessary because `workflow_versions`
+also references `workflow_definitions`.
+
+### 6.2 `workflow_versions`
+
+An immutable snapshot of a workflow definition.
+
+  Column                         Type          Rules
+  ------------------------------ ------------- ---------------------------------
+  `id`                           UUID          PK
+  `tenant_id`                    UUID          NOT NULL
+  `workflow_definition_id`       UUID          NOT NULL
+  `version_number`               INTEGER       NOT NULL, \> 0
+  `status`                       VARCHAR(20)   `DRAFT`, `PUBLISHED`, `RETIRED`
+  `trigger_type`                 VARCHAR(40)   NOT NULL
+  `input_schema`                 JSONB         NOT NULL
+  `definition_metadata`          JSONB         NOT NULL, default `{}`
+  `created_by_membership_id`     UUID          NOT NULL
+  `published_by_membership_id`   UUID          Nullable
+  `published_at`                 TIMESTAMPTZ   Nullable
+  `created_at`                   TIMESTAMPTZ   NOT NULL
+
+Constraints: - `UNIQUE (workflow_definition_id, version_number)` -
+`UNIQUE (tenant_id, id)` - Composite FK
+`(tenant_id, workflow_definition_id)` →
+`workflow_definitions(tenant_id, id)`.
+
+Once status becomes `PUBLISHED`, the version's step configuration and
+transitions must not be updated. Enforce this in application services
+and add a database trigger only if the project needs defense in depth.
+
+### 6.3 `workflow_steps`
+
+Step definitions within a specific workflow version.
+
+  -----------------------------------------------------------------------
+  Column                  Type                    Rules
+  ----------------------- ----------------------- -----------------------
+  `id`                    UUID                    PK
+
+  `tenant_id`             UUID                    NOT NULL
+
+  `workflow_version_id`   UUID                    NOT NULL
+
+  `step_key`              VARCHAR(100)            NOT NULL; stable within
+                                                  version
+
+  `name`                  VARCHAR(160)            NOT NULL
+
+  `step_type`             VARCHAR(30)             NOT NULL; `START`,
+                                                  `TASK`, `CONDITION`,
+                                                  `APPROVAL`, `END`
+
+  `configuration`         JSONB                   NOT NULL
+
+  `position_x`            NUMERIC(10,2)           Nullable; editor layout
+                                                  only
+
+  `position_y`            NUMERIC(10,2)           Nullable; editor layout
+                                                  only
+
+  `created_at`            TIMESTAMPTZ             NOT NULL
+  -----------------------------------------------------------------------
+
+Constraints: - `UNIQUE (workflow_version_id, step_key)` -
+`UNIQUE (tenant_id, id)` - Composite FK
+`(tenant_id, workflow_version_id)` → `workflow_versions(tenant_id, id)`.
+
+`configuration` must be validated against a step-type-specific schema in
+the backend. Do not accept arbitrary executable code in step
+configuration.
+
+### 6.4 `workflow_transitions`
+
+Defines directed edges between steps, including conditional outcomes.
+
+  Column                   Type          Rules
+  ------------------------ ------------- ------------------------------------
+  `id`                     UUID          PK
+  `tenant_id`              UUID          NOT NULL
+  `workflow_version_id`    UUID          NOT NULL
+  `source_step_id`         UUID          NOT NULL
+  `target_step_id`         UUID          NOT NULL
+  `condition_expression`   JSONB         Nullable; null means unconditional
+  `priority`               INTEGER       NOT NULL, default 0
+  `created_at`             TIMESTAMPTZ   NOT NULL
+
+Constraints: - Source and target steps must belong to the same workflow
+version. - Prevent duplicate edges where the same source, target, and
+route would be ambiguous. - Validate that the graph has one valid start
+path and at least one valid end path before publication. - Expressions
+must use a restricted, validated expression format; never evaluate
+arbitrary SQL, Java, Python, or shell code.
+
+## 7. Workflow Runtime Tables
+
+### 7.1 `workflow_instances`
+
+One execution of a published workflow version.
+
+  Column                         Type           Rules
+  ------------------------------ -------------- -----------------------------------------
+  `id`                           UUID           PK
+  `tenant_id`                    UUID           NOT NULL
+  `workflow_definition_id`       UUID           NOT NULL
+  `workflow_version_id`          UUID           NOT NULL
+  `requested_by_membership_id`   UUID           NOT NULL
+  `status`                       VARCHAR(30)    NOT NULL
+  `input_data`                   JSONB          NOT NULL
+  `output_data`                  JSONB          Nullable
+  `idempotency_key`              VARCHAR(160)   Nullable
+  `correlation_id`               UUID           NOT NULL
+  `started_at`                   TIMESTAMPTZ    Nullable
+  `completed_at`                 TIMESTAMPTZ    Nullable
+  `created_at`                   TIMESTAMPTZ    NOT NULL
+  `updated_at`                   TIMESTAMPTZ    NOT NULL
+  `version`                      BIGINT         NOT NULL, default 0; optimistic locking
+
+Allowed statuses: `PENDING`, `RUNNING`, `WAITING_FOR_APPROVAL`,
+`COMPLETED`, `FAILED`, `CANCELLED`.
+
+Constraints: - Instance must reference a workflow version belonging to
+the same definition and tenant. - Unique
+`(tenant_id, requested_by_membership_id, idempotency_key)` when
+idempotency key is not null. - Composite unique `(tenant_id, id)`.
+
+### 7.2 `step_executions`
+
+One logical execution record for a step in an instance.
+
+  Column                   Type           Rules
+  ------------------------ -------------- ----------------------------
+  `id`                     UUID           PK
+  `tenant_id`              UUID           NOT NULL
+  `workflow_instance_id`   UUID           NOT NULL
+  `workflow_step_id`       UUID           NOT NULL
+  `status`                 VARCHAR(20)    NOT NULL
+  `input_data`             JSONB          Nullable
+  `output_data`            JSONB          Nullable
+  `attempt_count`          INTEGER        NOT NULL, default 0
+  `available_at`           TIMESTAMPTZ    Nullable; retry scheduling
+  `claimed_at`             TIMESTAMPTZ    Nullable
+  `lease_expires_at`       TIMESTAMPTZ    Nullable
+  `started_at`             TIMESTAMPTZ    Nullable
+  `finished_at`            TIMESTAMPTZ    Nullable
+  `error_code`             VARCHAR(100)   Nullable
+  `error_message`          TEXT           Nullable, sanitized
+  `created_at`             TIMESTAMPTZ    NOT NULL
+  `updated_at`             TIMESTAMPTZ    NOT NULL
+  `version`                BIGINT         NOT NULL, default 0
+
+Allowed statuses: `PENDING`, `READY`, `RUNNING`, `WAITING`, `SUCCEEDED`,
+`FAILED`, `SKIPPED`, `CANCELLED`.
+
+Constraints: - `UNIQUE (workflow_instance_id, workflow_step_id)` for the
+initial no-loop execution model. - Step and instance must belong to the
+same tenant and the step must belong to the version pinned by the
+instance. - Use optimistic locking and/or row-level locking for claims
+and transitions.
+
+The unique constraint is suitable for the MVP. If future workflow loops
+or repeated step visits are required, replace it with an
+execution-node/visit model rather than removing uniqueness without a
+replacement.
+
+### 7.3 `step_attempts`
+
+Append-only record for each attempt to execute a logical step.
+
+  -----------------------------------------------------------------------
+  Column                  Type                    Rules
+  ----------------------- ----------------------- -----------------------
+  `id`                    UUID                    PK
+
+  `tenant_id`             UUID                    NOT NULL
+
+  `step_execution_id`     UUID                    NOT NULL
+
+  `attempt_number`        INTEGER                 NOT NULL, \> 0
+
+  `status`                VARCHAR(20)             NOT NULL; `RUNNING`,
+                                                  `SUCCEEDED`, `FAILED`,
+                                                  `TIMED_OUT`
+
+  `started_at`            TIMESTAMPTZ             NOT NULL
+
+  `finished_at`           TIMESTAMPTZ             Nullable
+
+  `error_code`            VARCHAR(100)            Nullable
+
+  `error_details`         JSONB                   Nullable; sanitized
+
+  `result_summary`        JSONB                   Nullable
+
+  `created_at`            TIMESTAMPTZ             NOT NULL
+  -----------------------------------------------------------------------
+
+Constraints: - `UNIQUE (step_execution_id, attempt_number)`. - Attempts
+are not overwritten when a retry occurs.
+
+## 8. Approval Tables
+
+### 8.1 `approval_tasks`
+
+Represents a human decision required by an approval step.
+
+  -----------------------------------------------------------------------------
+  Column                        Type                    Rules
+  ----------------------------- ----------------------- -----------------------
+  `id`                          UUID                    PK
+
+  `tenant_id`                   UUID                    NOT NULL
+
+  `step_execution_id`           UUID                    NOT NULL, UNIQUE
+
+  `assigned_to_membership_id`   UUID                    Nullable if assignment
+                                                        is group/role based
+
+  `assigned_role_code`          VARCHAR(80)             Nullable
+
+  `status`                      VARCHAR(20)             NOT NULL; `PENDING`,
+                                                        `APPROVED`, `REJECTED`,
+                                                        `CANCELLED`, `EXPIRED`
+
+  `due_at`                      TIMESTAMPTZ             Nullable
+
+  `created_at`                  TIMESTAMPTZ             NOT NULL
+
+  `updated_at`                  TIMESTAMPTZ             NOT NULL
+
+  `decided_at`                  TIMESTAMPTZ             Nullable
+  -----------------------------------------------------------------------------
+
+At least one assignment strategy must be present: a specific membership
+or an authorized role/group resolution rule. The backend must resolve
+and validate the actual approver at decision time.
+
+### 8.2 `approval_decisions`
+
+Append-only decision history.
+
+  Column                       Type          Rules
+  ---------------------------- ------------- ----------------------------------
+  `id`                         UUID          PK
+  `tenant_id`                  UUID          NOT NULL
+  `approval_task_id`           UUID          NOT NULL
+  `decided_by_membership_id`   UUID          NOT NULL
+  `decision`                   VARCHAR(20)   NOT NULL; `APPROVED`, `REJECTED`
+  `comment`                    TEXT          Nullable
+  `decided_at`                 TIMESTAMPTZ   NOT NULL
+
+A decision must be authorized, tenant-scoped, and transactionally
+consistent with the approval task and step execution. Enforce
+self-approval restrictions in domain logic based on workflow policy.
+
+## 9. Document and AI Retrieval Tables
+
+These tables are introduced during the document/RAG phase, not required
+for the first workflow-engine milestone.
+
+### 9.1 `documents`
+
+  -----------------------------------------------------------------------------
+  Column                        Type                    Rules
+  ----------------------------- ----------------------- -----------------------
+  `id`                          UUID                    PK
+
+  `tenant_id`                   UUID                    NOT NULL
+
+  `uploaded_by_membership_id`   UUID                    NOT NULL
+
+  `storage_key`                 VARCHAR(500)            NOT NULL
+
+  `original_filename`           VARCHAR(255)            NOT NULL
+
+  `content_type`                VARCHAR(150)            NOT NULL
+
+  `size_bytes`                  BIGINT                  NOT NULL, \>= 0
+
+  `checksum_sha256`             CHAR(64)                Nullable
+
+  `status`                      VARCHAR(20)             NOT NULL; `UPLOADED`,
+                                                        `PROCESSING`, `READY`,
+                                                        `FAILED`, `DELETED`
+
+  `created_at`                  TIMESTAMPTZ             NOT NULL
+
+  `updated_at`                  TIMESTAMPTZ             NOT NULL
+  -----------------------------------------------------------------------------
+
+Store file bytes in object storage, not directly in the relational
+database. The database stores metadata and a storage key. Authorize
+every download through the backend.
+
+### 9.2 `document_chunks`
+
+  Column          Type          Rules
+  --------------- ------------- ------------------------------------
+  `id`            UUID          PK
+  `tenant_id`     UUID          NOT NULL
+  `document_id`   UUID          NOT NULL
+  `chunk_index`   INTEGER       NOT NULL
+  `content`       TEXT          NOT NULL
+  `metadata`      JSONB         NOT NULL, default `{}`
+  `embedding`     VECTOR(n)     Nullable until embedding generated
+  `created_at`    TIMESTAMPTZ   NOT NULL
+
+The vector dimension `n` must match the selected embedding model and
+must be recorded as an explicit architecture decision. Do not assume all
+providers use the same dimension. Retrieval queries must apply tenant
+and document-access filters before returning chunks to the AI service.
+
+## 10. Notification, Audit, and Messaging Tables
+
+### 10.1 `notifications`
+
+  Column                      Type           Rules
+  --------------------------- -------------- ----------
+  `id`                        UUID           PK
+  `tenant_id`                 UUID           NOT NULL
+  `recipient_membership_id`   UUID           NOT NULL
+  `notification_type`         VARCHAR(80)    NOT NULL
+  `title`                     VARCHAR(180)   NOT NULL
+  `message`                   TEXT           NOT NULL
+  `resource_type`             VARCHAR(80)    Nullable
+  `resource_id`               UUID           Nullable
+  `read_at`                   TIMESTAMPTZ    Nullable
+  `created_at`                TIMESTAMPTZ    NOT NULL
+
+Notifications are user-facing messages, not the authoritative record of
+approval or workflow state.
+
+### 10.2 `audit_logs`
+
+Append-oriented record of security and business-sensitive activity.
+
+  Column                  Type           Rules
+  ----------------------- -------------- -------------------------------------------------
+  `id`                    UUID           PK
+  `tenant_id`             UUID           Nullable for platform-level events
+  `actor_membership_id`   UUID           Nullable for system events
+  `actor_type`            VARCHAR(20)    NOT NULL; `USER`, `SYSTEM`, `AI_AGENT`
+  `action`                VARCHAR(120)   NOT NULL
+  `resource_type`         VARCHAR(80)    NOT NULL
+  `resource_id`           UUID           Nullable
+  `correlation_id`        UUID           Nullable
+  `ip_address`            INET           Nullable; collect only where justified
+  `metadata`              JSONB          NOT NULL, default `{}`; redact sensitive values
+  `occurred_at`           TIMESTAMPTZ    NOT NULL
+
+Application roles should not have permission to update or delete audit
+records during normal operation. Avoid storing passwords, access tokens,
+secrets, or complete sensitive documents in audit metadata.
+
+### 10.3 `outbox_events`
+
+Required when reliable asynchronous publication is introduced.
+
+  Column               Type           Rules
+  -------------------- -------------- -----------------------------------
+  `id`                 UUID           PK; event ID
+  `tenant_id`          UUID           Nullable only for platform events
+  `aggregate_type`     VARCHAR(100)   NOT NULL
+  `aggregate_id`       UUID           NOT NULL
+  `event_type`         VARCHAR(150)   NOT NULL
+  `schema_version`     INTEGER        NOT NULL
+  `payload`            JSONB          NOT NULL
+  `occurred_at`        TIMESTAMPTZ    NOT NULL
+  `published_at`       TIMESTAMPTZ    Nullable
+  `publish_attempts`   INTEGER        NOT NULL, default 0
+  `last_error`         TEXT           Nullable, sanitized
+
+Insert the outbox event in the same database transaction as the business
+state change. A publisher process sends pending events to RabbitMQ and
+marks them published. Consumers must deduplicate by event ID.
+
+## 11. Tenant Isolation and Referential Integrity
+
+### 11.1 Application-level enforcement
+
+-   Resolve tenant context from the authenticated user's active
+    membership.
+-   Never trust a client-provided `tenant_id` as proof of access.
+-   Every tenant-owned repository method must include tenant scope.
+-   Check membership status and permission for every operation.
+-   Use composite foreign keys for critical tenant-owned relationships
+    where practical.
+-   Test cross-tenant access for reads, updates, deletes, approvals, and
+    document retrieval.
+
+### 11.2 PostgreSQL Row-Level Security
+
+RLS may be added as defense in depth after application tenant scoping is
+implemented and tested. If enabled: - Set tenant context
+transaction-locally for each database transaction. - Ensure pooled
+connections cannot retain a previous request's tenant context. - Test
+missing tenant context (must deny access). - Ensure background workers
+set tenant context explicitly. - Do not treat RLS as a replacement for
+service-layer authorization.
+
+### 11.3 Delete behavior
+
+-   Prefer `RESTRICT` for core workflow history and published
+    definitions.
+-   Use `CASCADE` only for dependent draft/configuration data where
+    deletion is explicitly allowed.
+-   Do not cascade-delete audit records, approval decisions, or workflow
+    execution history when a user or membership is removed.
+-   Use status changes or anonymization workflows where retention rules
+    require preserving historical records.
+
+## 12. Index Strategy
+
+Create indexes based on query patterns, then validate with
+`EXPLAIN (ANALYZE, BUFFERS)` using representative data.
+
+  -------------------------------------------------------------------------------------------------------------
+  Table                    Index                                                        Reason
+  ------------------------ ------------------------------------------------------------ -----------------------
+  `users`                  Unique index on normalized `email`                           Login lookup
+
+  `tenant_memberships`     Unique `(tenant_id, user_id)`                                Membership lookup and
+                                                                                        uniqueness
+
+  `employees`              Unique `(tenant_id, employee_number)`                        Employee lookup
+
+  `workflow_definitions`   `(tenant_id, status, updated_at DESC)`                       Tenant workflow listing
+
+  `workflow_versions`      Unique `(workflow_definition_id, version_number)`            Version lookup
+
+  `workflow_steps`         Unique `(workflow_version_id, step_key)`                     Step resolution
+
+  `workflow_instances`     `(tenant_id, status, created_at DESC)`                       Run dashboard
+
+  `workflow_instances`     `(tenant_id, requested_by_membership_id, created_at DESC)`   Requester history
+
+  `step_executions`        `(tenant_id, workflow_instance_id, status)`                  Runtime scheduling and
+                                                                                        run detail
+
+  `step_executions`        Partial index on `(available_at)` where status is            Due work lookup
+                           retryable/ready                                              
+
+  `step_attempts`          Unique `(step_execution_id, attempt_number)`                 Attempt history
+
+  `approval_tasks`         `(tenant_id, status, created_at)`                            Approval inbox
+
+  `approval_tasks`         `(tenant_id, assigned_to_membership_id, status)`             Assigned approval
+                                                                                        lookup
+
+  `notifications`          `(tenant_id, recipient_membership_id, created_at DESC)`      Notification feed
+
+  `notifications`          Partial index for unread rows                                Unread count/list
+
+  `audit_logs`             `(tenant_id, occurred_at DESC)`                              Audit search
+
+  `outbox_events`          Partial index on `occurred_at` where `published_at IS NULL`  Pending event publisher
+
+  `document_chunks`        Vector index chosen for the selected pgvector operator/model Similarity search
+  -------------------------------------------------------------------------------------------------------------
+
+Avoid adding indexes to every column. Extra indexes increase write cost
+and storage usage.
+
+## 13. Transaction Boundaries and Consistency Rules
+
+### 13.1 Start workflow transaction
+
+Within one transaction: 1. Validate and resolve the published workflow
+version. 2. Insert the workflow instance. 3. Insert initial step
+execution records. 4. Insert audit event. 5. Insert outbox event if
+asynchronous execution is enabled.
+
+The transaction either commits all required initial state or commits
+none.
+
+### 13.2 Complete a step transaction
+
+Within one transaction: 1. Verify the step execution is still owned by
+the current attempt/lease. 2. Validate current state permits completion.
+3. Persist attempt result. 4. Update logical step execution. 5.
+Determine eligible downstream steps and create/mark them ready. 6.
+Update workflow instance state. 7. Insert audit/outbox records as
+required.
+
+Do not hold a database transaction open while waiting for an external
+API or LLM response. Perform external work outside the transaction, then
+re-enter a short transaction to persist the result after verifying the
+attempt/lease token.
+
+### 13.3 Approval decision transaction
+
+Within one transaction: 1. Lock or version-check the pending approval
+task. 2. Verify tenant, approver identity, assignment, permission, and
+policy. 3. Insert an immutable approval decision. 4. Update approval
+task status. 5. Update associated step execution and workflow instance.
+6. Insert audit and outbox records.
+
+Concurrent approval requests must not create conflicting final
+decisions.
+
+## 14. Flyway Migration Plan
+
+Use sequential, immutable migration files under:
+
+``` text
+backend/src/main/resources/db/migration/
+```
+
+Suggested sequence:
+
+  ------------------------------------------------------------------------------------
+  Migration                                        Scope
+  ------------------------------------------------ -----------------------------------
+  `V1__create_tenants_and_users.sql`               Tenants and global user identity
+
+  `V2__create_memberships_and_rbac.sql`            Memberships, roles, permissions
+
+  `V3__create_employee_directory.sql`              Employee profiles and manager
+                                                   relationship
+
+  `V4__create_workflow_definitions.sql`            Definitions, versions, steps,
+                                                   transitions
+
+  `V5__create_workflow_runtime.sql`                Instances, step executions,
+                                                   attempts
+
+  `V6__create_approvals.sql`                       Approval tasks and decisions
+
+  `V7__create_notifications_and_audit.sql`         Notifications and audit logs
+
+  `V8__create_outbox_events.sql`                   Transactional outbox when messaging
+                                                   phase begins
+
+  `V9__enable_document_storage_metadata.sql`       Document metadata when document
+                                                   phase begins
+
+  `V10__enable_pgvector_and_document_chunks.sql`   Vector extension and chunk storage
+                                                   in RAG phase
+  ------------------------------------------------------------------------------------
+
+Do not create all future-phase tables just because they appear in this
+design. Add migrations when the corresponding feature is ready to be
+implemented. Never edit a migration that has already been applied to a
+shared or deployed database; create a new migration.
+
+## 15. Initial Implementation Scope
+
+Build only the database structures needed for a secure, complete first
+vertical slice.
+
+**Required for the first milestone:** - `tenants` - `users` -
+`tenant_memberships` - `roles` - `permissions` - `membership_roles` -
+`role_permissions` - `employees` - `workflow_definitions` -
+`workflow_versions` - `workflow_steps` - `workflow_transitions` -
+`workflow_instances` - `step_executions` - `step_attempts` -
+`approval_tasks` - `approval_decisions` - `notifications` - `audit_logs`
+
+**Defer until the relevant phase:** - `outbox_events` until reliable
+broker publication is implemented. - `documents` and `document_chunks`
+until document processing/RAG starts. - Redis-related data structures
+are not relational tables and should not be modeled here.
+
+## 16. First Vertical-Slice Validation
+
+Use Employee Leave Approval to validate the data model:
+
+1.  An employee in Tenant A submits a leave request.
+2.  Backend creates a workflow instance pinned to a published workflow
+    version.
+3.  Runtime creates the initial step execution.
+4.  A condition step validates the request and routes it.
+5.  An approval step creates an approval task assigned to the employee's
+    authorized manager.
+6.  The manager approves or rejects; the decision is stored in
+    `approval_decisions`.
+7.  The step and workflow instance transition transactionally.
+8.  A notification is created for the requester.
+9.  Audit history records who initiated and decided the request.
+10. A user from Tenant B cannot read or modify any Tenant A record, even
+    when they know its UUID.
+
+The schema is acceptable for the MVP only when these flows pass
+integration tests against PostgreSQL.
+
+## 17. Open Decisions Before Production
+
+The following need explicit decisions before production deployment: -
+Exact identity/login strategy and account recovery flow. - Whether
+platform-level roles are stored in a separate authorization model. -
+Approval assignment semantics for groups, roles, delegation, and
+escalation. - Retention periods and deletion/anonymization rules. -
+Embedding provider and vector dimension. - Whether workflow graph loops
+or repeated step visits are required. - Whether RLS will be enabled and
+how tenant context is safely set for pooled connections. - Expected
+scale and resulting index/partition strategy.
+
+Do not silently resolve these decisions in code. Record accepted
+decisions in an Architecture Decision Record (ADR).
+
+## 18. Database Readiness Checklist
+
+-   [ ] ERD reviewed against SRS and TRD.
+-   [ ] Tenant ownership is explicit for every tenant-owned entity.
+-   [ ] Composite foreign keys prevent cross-tenant relationships where
+    required.
+-   [ ] Workflow versions are immutable after publication.
+-   [ ] Workflow instances pin an exact version.
+-   [ ] Step attempts preserve retry history.
+-   [ ] Approval decisions preserve actor and decision history.
+-   [ ] Critical transitions have defined transaction boundaries.
+-   [ ] Indexes match known query patterns.
+-   [ ] Flyway migrations work on a clean PostgreSQL database.
+-   [ ] Integration tests use PostgreSQL (Testcontainers), not only an
+    in-memory substitute.
+-   [ ] Cross-tenant access tests pass.
+
+**Recommended next artifact:** API Contract v1.0 for Authentication,
+Tenant/Employee, Workflow Definition, Workflow Instance, and Approval
+endpoints. Once those contracts and the initial ERD are reviewed, begin
+implementing the first backend vertical slice rather than creating more
+broad planning documents.

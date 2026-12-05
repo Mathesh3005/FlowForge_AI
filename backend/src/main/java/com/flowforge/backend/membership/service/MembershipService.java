@@ -1,0 +1,181 @@
+package com.flowforge.backend.membership.service;
+
+import com.flowforge.backend.common.dto.PageResponse;
+import com.flowforge.backend.common.exception.ApiException;
+import com.flowforge.backend.common.tenant.TenantAccessService;
+import com.flowforge.backend.identity.entity.User;
+import com.flowforge.backend.identity.entity.UserStatus;
+import com.flowforge.backend.identity.repository.UserRepository;
+import com.flowforge.backend.identity.dto.CurrentUserResponse;
+import com.flowforge.backend.membership.dto.InviteMembershipRequest;
+import com.flowforge.backend.membership.dto.MembershipResponse;
+import com.flowforge.backend.membership.entity.MembershipStatus;
+import com.flowforge.backend.membership.entity.TenantMembership;
+import com.flowforge.backend.membership.repository.MembershipRepository;
+import com.flowforge.backend.rbac.repository.MembershipRoleRepository;
+import com.flowforge.backend.rbac.service.RbacService;
+import com.flowforge.backend.tenant.repository.TenantRepository;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.Locale;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+public class MembershipService {
+
+    private final TenantAccessService tenantAccessService;
+    private final MembershipRepository membershipRepository;
+    private final MembershipRoleRepository membershipRoleRepository;
+    private final UserRepository userRepository;
+    private final TenantRepository tenantRepository;
+    private final RbacService rbacService;
+
+    public MembershipService(TenantAccessService tenantAccessService, MembershipRepository membershipRepository,
+                             MembershipRoleRepository membershipRoleRepository, UserRepository userRepository,
+                             TenantRepository tenantRepository, RbacService rbacService) {
+        this.tenantAccessService = tenantAccessService;
+        this.membershipRepository = membershipRepository;
+        this.membershipRoleRepository = membershipRoleRepository;
+        this.userRepository = userRepository;
+        this.tenantRepository = tenantRepository;
+        this.rbacService = rbacService;
+    }
+
+    @Transactional
+    public MembershipResponse invite(UUID actorUserId, UUID tenantId, InviteMembershipRequest request) {
+        TenantMembership actor = tenantAccessService.requireActiveTenantMembership(actorUserId, tenantId);
+        rbacService.requirePermission(actorUserId, tenantId, "MEMBERSHIP_MANAGE");
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        User user = userRepository.findByEmail(email).filter(candidate -> candidate.getStatus() == UserStatus.ACTIVE)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND",
+                        "An active registered user with that email was not found."));
+        if (membershipRepository.findByTenantIdAndUserId(tenantId, user.getId()).isPresent()) {
+            throw new ApiException(HttpStatus.CONFLICT, "MEMBERSHIP_ALREADY_EXISTS",
+                    "A membership already exists for that user and tenant.");
+        }
+        try {
+            TenantMembership membership = membershipRepository.saveAndFlush(
+                    new TenantMembership(tenantId, user.getId(), MembershipStatus.INVITED));
+            rbacService.assignDefaultEmployeeRole(tenantId, membership.getId(), actor.getId());
+            return toResponse(membership, user);
+        } catch (DataIntegrityViolationException exception) {
+            throw new ApiException(HttpStatus.CONFLICT, "MEMBERSHIP_ALREADY_EXISTS",
+                    "A membership already exists for that user and tenant.", exception);
+        }
+    }
+
+    @Transactional
+    public MembershipResponse accept(UUID userId, UUID tenantId, UUID membershipId) {
+        tenantAccessService.requireTenant(tenantId);
+        var tenant = tenantRepository.findById(tenantId).orElseThrow();
+        if (tenant.getStatus() != com.flowforge.backend.tenant.entity.TenantStatus.ACTIVE) {
+            throw new ApiException(HttpStatus.CONFLICT, "TENANT_INACTIVE", "The tenant is not active.");
+        }
+        TenantMembership membership = membershipRepository.findByTenantIdAndId(tenantId, membershipId)
+                .orElseThrow(MembershipService::notFound);
+        if (!membership.getUserId().equals(userId)) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "The requested resource was not found.");
+        }
+        if (membership.getStatus() != MembershipStatus.INVITED) {
+            throw new ApiException(HttpStatus.CONFLICT, "INVALID_MEMBERSHIP_STATUS",
+                    "Only an invited membership can be accepted.");
+        }
+        membership.accept();
+        return toResponse(membershipRepository.save(membership), userRepository.findById(userId).orElseThrow());
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<MembershipResponse> list(UUID actorUserId, UUID tenantId, int page, int size) {
+        validatePage(page, size);
+        rbacService.requirePermission(actorUserId, tenantId, "MEMBERSHIP_READ");
+        return PageResponse.from(membershipRepository.findByTenantId(tenantId,
+                        PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "createdAt")))
+                .map(this::toResponse));
+    }
+
+    @Transactional(readOnly = true)
+    public MembershipResponse get(UUID actorUserId, UUID tenantId, UUID membershipId) {
+        TenantMembership actor = tenantAccessService.requireActiveTenantMembership(actorUserId, tenantId);
+        TenantMembership target = membershipRepository.findByTenantIdAndId(tenantId, membershipId)
+                .orElseThrow(MembershipService::notFound);
+        if (!target.getId().equals(actor.getId())) {
+            rbacService.requirePermission(actorUserId, tenantId, "MEMBERSHIP_READ");
+        }
+        return toResponse(target, userRepository.findById(target.getUserId()).orElseThrow());
+    }
+
+    @Transactional
+    public MembershipResponse updateStatus(UUID actorUserId, UUID tenantId, UUID membershipId,
+                                           MembershipStatus requestedStatus) {
+        rbacService.requirePermission(actorUserId, tenantId, "MEMBERSHIP_MANAGE");
+        if (requestedStatus == MembershipStatus.INVITED) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_MEMBERSHIP_STATUS",
+                    "Invitations can only be created through the invitation endpoint.");
+        }
+        TenantMembership target = membershipRepository.findByTenantIdAndId(tenantId, membershipId)
+                .orElseThrow(MembershipService::notFound);
+        MembershipStatus current = target.getStatus();
+        if (current == MembershipStatus.REMOVED || current == requestedStatus
+                || (current == MembershipStatus.INVITED && requestedStatus == MembershipStatus.ACTIVE)) {
+            throw new ApiException(HttpStatus.CONFLICT, "INVALID_MEMBERSHIP_STATUS",
+                    "The requested membership status transition is not allowed.");
+        }
+        if (current == MembershipStatus.ACTIVE && requestedStatus != MembershipStatus.ACTIVE
+                && membershipRoleRepository.countMembershipRole(tenantId, target.getId(), RbacService.TENANT_ADMIN) > 0
+                && membershipRoleRepository.countActiveMembershipsWithRole(tenantId, RbacService.TENANT_ADMIN) <= 1) {
+            throw new ApiException(HttpStatus.CONFLICT, "LAST_TENANT_ADMIN",
+                    "The last active tenant administrator cannot be suspended or removed.");
+        }
+        target.setStatus(requestedStatus);
+        return toResponse(membershipRepository.save(target), userRepository.findById(target.getUserId()).orElseThrow());
+    }
+
+    @Transactional
+    public void remove(UUID actorUserId, UUID tenantId, UUID membershipId) {
+        updateStatus(actorUserId, tenantId, membershipId, MembershipStatus.REMOVED);
+    }
+
+    public MembershipResponse summary(TenantMembership membership) {
+        return toResponse(membership, userRepository.findById(membership.getUserId()).orElseThrow());
+    }
+
+    @Transactional(readOnly = true)
+    public List<CurrentUserResponse.MembershipSummary> currentUserMemberships(UUID userId) {
+        return membershipRepository.findByUserIdOrderByCreatedAt(userId).stream().map(membership -> {
+            var tenant = tenantRepository.findById(membership.getTenantId()).orElseThrow();
+            return new CurrentUserResponse.MembershipSummary(membership.getTenantId(), tenant.getName(),
+                    membership.getId(), membership.getStatus().name(),
+                    rbacService.roleCodes(membership.getTenantId(), membership.getId()),
+                    membership.getStatus() == MembershipStatus.ACTIVE
+                            ? rbacService.permissionCodes(membership.getTenantId(), membership.getId()) : List.of());
+        }).toList();
+    }
+
+    private MembershipResponse toResponse(TenantMembership membership) {
+        return toResponse(membership, userRepository.findById(membership.getUserId()).orElseThrow());
+    }
+
+    private MembershipResponse toResponse(TenantMembership membership, User user) {
+        return new MembershipResponse(membership.getId(), membership.getTenantId(), membership.getUserId(),
+                user.getEmail(), user.getDisplayName(), membership.getStatus(), membership.getJoinedAt(),
+                rbacService.roleCodes(membership.getTenantId(), membership.getId()),
+                membership.getCreatedAt(), membership.getUpdatedAt());
+    }
+
+    private static void validatePage(int page, int size) {
+        if (page < 0 || size < 1 || size > 100) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PAGE", "Page must be non-negative and size must be between 1 and 100.");
+        }
+    }
+
+    private static ApiException notFound() {
+        return new ApiException(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "The requested membership was not found.");
+    }
+}

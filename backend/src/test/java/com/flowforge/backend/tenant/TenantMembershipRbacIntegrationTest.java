@@ -1,0 +1,186 @@
+package com.flowforge.backend.tenant;
+
+import com.flowforge.backend.integration.AuthenticatedApiIntegrationTest;
+import com.flowforge.backend.membership.entity.MembershipStatus;
+import com.flowforge.backend.membership.repository.MembershipRepository;
+import org.junit.jupiter.api.Test;
+import org.hamcrest.Matchers;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest(properties = "flowforge.identity.registration-enabled=true")
+@AutoConfigureMockMvc
+class TenantMembershipRbacIntegrationTest extends AuthenticatedApiIntegrationTest {
+
+    @Autowired
+    private MembershipRepository membershipRepository;
+
+    @Test
+    void createsUpdatesListsAndProtectsTenantOwnershipAndLifecycle() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+
+        mockMvc.perform(get("/api/v1/auth/me").session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.memberships[0].tenantId").value(tenantId.toString()))
+                .andExpect(jsonPath("$.memberships[0].roles", Matchers.hasItem("TENANT_ADMIN")))
+                .andExpect(jsonPath("$.memberships[0].permissions", Matchers.hasItem("EMPLOYEE_READ")));
+
+        mockMvc.perform(get("/api/v1/tenants").session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value(tenantId.toString()));
+        mockMvc.perform(put("/api/v1/tenants/{tenantId}", tenantId)
+                        .session(owner.session())
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"Updated Tenant","slug":"updated-tenant"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Updated Tenant"));
+
+        TestUser otherUser = createUser();
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}", tenantId).session(otherUser.session()))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/suspend", tenantId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUSPENDED"));
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/activate", tenantId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/activate", tenantId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_TENANT_STATUS"));
+    }
+
+    @Test
+    void invitationAcceptanceSuspensionAndRemovalPreserveMembershipHistory() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        TestUser invitedUser = createUser();
+        UUID membershipId = invite(owner, tenantId, invitedUser);
+
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/memberships/invitations", tenantId)
+                        .session(owner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new com.flowforge.backend.membership.dto.InviteMembershipRequest(invitedUser.email()))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("MEMBERSHIP_ALREADY_EXISTS"));
+
+        TestUser unrelatedUser = createUser();
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/memberships/{membershipId}/accept", tenantId, membershipId)
+                        .session(unrelatedUser.session()).with(csrf()))
+                .andExpect(status().isNotFound());
+        acceptInvitation(invitedUser, tenantId, membershipId);
+
+        mockMvc.perform(patch("/api/v1/tenants/{tenantId}/memberships/{membershipId}/status", tenantId, membershipId)
+                        .session(owner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"SUSPENDED\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUSPENDED"));
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}", tenantId).session(invitedUser.session()))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/memberships/{membershipId}", tenantId, membershipId)
+                        .session(invitedUser.session()))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/v1/tenants/{tenantId}/memberships/{membershipId}", tenantId, membershipId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isNoContent());
+        assertEquals(MembershipStatus.REMOVED,
+                membershipRepository.findById(membershipId).orElseThrow().getStatus());
+    }
+
+    @Test
+    void rolePermissionsAreEvaluatedAndCannotCrossTenantOrEscalatePrivileges() throws Exception {
+        TestUser administrator = createUser();
+        UUID tenantId = createTenant(administrator);
+        TestUser member = createUser();
+        UUID membershipId = invite(administrator, tenantId, member);
+        acceptInvitation(member, tenantId, membershipId);
+
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/employees", tenantId).session(member.session()))
+                .andExpect(status().isForbidden());
+        MvcResult roleResult = mockMvc.perform(post("/api/v1/tenants/{tenantId}/roles", tenantId)
+                        .session(administrator.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"code":"REPORT_VIEWER","name":"Report viewer","permissions":["EMPLOYEE_READ"]}
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        UUID roleId = UUID.fromString(objectMapper.readTree(roleResult.getResponse().getContentAsString())
+                .path("id").asString());
+
+        mockMvc.perform(put("/api/v1/tenants/{tenantId}/roles/{roleId}/permissions", tenantId, roleId)
+                        .session(administrator.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"permissions\":[\"EMPLOYEE_READ\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.permissions[0]").value("EMPLOYEE_READ"));
+
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/roles", tenantId)
+                        .session(administrator.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"code":"BROKEN_ROLE","name":"Broken role","permissions":["NOT_A_PERMISSION"]}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("UNKNOWN_PERMISSION"));
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/memberships/{membershipId}/roles", tenantId, membershipId)
+                        .session(administrator.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roleId\":\"" + roleId + "\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/employees", tenantId).session(member.session()))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/v1/tenants/{tenantId}/memberships/{membershipId}/roles/{roleId}",
+                        tenantId, membershipId, roleId)
+                        .session(administrator.session()).with(csrf()))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/employees", tenantId).session(member.session()))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/roles", tenantId)
+                        .session(member.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"code":"PRIVILEGE_ESCALATION","name":"Privilege escalation","permissions":["ROLE_MANAGE"]}
+                                """))
+                .andExpect(status().isForbidden());
+
+        TestUser secondAdministrator = createUser();
+        UUID secondTenantId = createTenant(secondAdministrator);
+        MvcResult foreignRoles = mockMvc.perform(get("/api/v1/tenants/{tenantId}/roles", secondTenantId)
+                        .session(secondAdministrator.session()))
+                .andExpect(status().isOk())
+                .andReturn();
+        UUID foreignRoleId = UUID.fromString(objectMapper.readTree(foreignRoles.getResponse().getContentAsString())
+                .get(0).path("id").asString());
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/memberships/{membershipId}/roles", tenantId, membershipId)
+                        .session(administrator.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roleId\":\"" + foreignRoleId + "\"}"))
+                .andExpect(status().isNotFound());
+    }
+}
