@@ -1,6 +1,6 @@
 # Implemented API Documentation
 
-This document describes only endpoints present in the backend. `FlowForge_AI_API_Contract_v1.0.md` contains the broader API contract, including implemented workflow endpoints and still-planned modules.
+This document describes only endpoints present in the backend and is the source of truth for current routes. `FlowForge_AI_API_Contract_v1.0.md` is a broader design contract and includes planned behavior that may not be implemented.
 
 JSON requests use `Content-Type: application/json`. All unsafe methods require CSRF; obtain a token from `GET /api/v1/auth/csrf` and send it using the returned header name. All tenant APIs require the authenticated session and take tenant IDs in the route; every service/repository operation scopes reads and authorization by that tenant.
 
@@ -81,8 +81,25 @@ Base path: `/api/v1/tenants/{tenantId}/workflows`. All routes require an authent
 
 Workflow versions have unique, lock-allocated numbers and statuses `DRAFT`, `PUBLISHED`, or `RETIRED`; workflow definitions use `DRAFT`, `PUBLISHED`, or `ARCHIVED`. Only `MANUAL` triggers are supported. The input schema must be a JSON object; deeper JSON Schema evaluation is not implemented.
 
-Graph validation requires exactly one `START`, at least one `END`, valid transition endpoints, all nodes reachable from `START`, and an acyclic graph. `START`, `TASK`, `CONDITION`, and `END` configurations must be empty. `APPROVAL` requires `assigneeStrategy: REQUESTER_MANAGER` and may include boolean `selfApprovalAllowed`. Conditions are declarative objects with a dotted `path`, supported comparison `operator`, and scalar `value` except for `EXISTS`; arbitrary code is never evaluated. Priorities must be unique per source, and duplicate routes are rejected. Only draft versions may change; workflow/version locks serialize version numbering and publication. Invalid graph publication returns 400; concurrency conflicts return 409. Cross-tenant or missing workflow resources are hidden with 404.
+Graph validation requires exactly one `START`, at least one `END`, valid transition endpoints, all nodes reachable from `START`, and an acyclic graph. `START`, `CONDITION`, and `END` configurations must be empty. The current `TASK` handler is `SET_CONTEXT_VALUE` (`key`, scalar-or-null `value`); task handlers are selected from the server registry and do not evaluate user code. `APPROVAL` supports `assigneeStrategy: REQUESTER_MANAGER` or `ROLE`, with optional boolean `selfApprovalAllowed` (default false). Conditions are declarative objects with a dotted `path`, supported comparison `operator`, and scalar `value` except for `EXISTS`; arbitrary code is never evaluated. Priorities must be unique per source, and duplicate routes are rejected. Only draft versions may change; workflow/version locks serialize version numbering and publication. Invalid graph publication returns 400; concurrency conflicts return 409. Cross-tenant or missing workflow resources are hidden with 404.
 
-Workflow instance execution, approvals, notifications, audit-event, and document APIs are not implemented.
+## Workflow Runtime APIs
+
+All runtime routes require an authenticated session, an active tenant membership, the permission shown below, and CSRF protection for state-changing requests.
+
+| Method and path | Permission | Behavior |
+|---|---|---|
+| `POST /api/v1/tenants/{tenantId}/workflow-instances` | `WORKFLOW_EXECUTE` | Requires `Idempotency-Key` (1–160 nonblank characters) and `{workflowId, inputData}`. Starts the current published version and pins its ID; returns 201 for a new instance and 200 for an identical replay. Reusing the key with a different workflow or input returns 409. Input is validated against the supported object-schema subset. |
+| `GET /api/v1/tenants/{tenantId}/workflow-instances?status=&workflowId=&page=0&size=20` | `WORKFLOW_RUN_READ` | Tenant-scoped paginated instance summaries; page is non-negative and size is 1–100. |
+| `GET /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}` | `WORKFLOW_RUN_READ` | Returns instance state plus input, current context, and output data. |
+| `POST /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/cancel` | `WORKFLOW_RUN_CANCEL` | Cancels an active instance and pending approvals; returns the updated instance. Repeated or terminal cancellation returns 409. |
+| `GET /api/v1/tenants/{tenantId}/approval-tasks?page=0&size=20` | `APPROVAL_TASK_READ` | Paginated pending inbox for tasks directly assigned to the caller's active membership or assigned to one of their tenant roles; size is 1–100. |
+| `GET /api/v1/tenants/{tenantId}/approval-tasks/{taskId}` | `APPROVAL_TASK_READ` | Reads a task only when the caller's active membership matches its assignment. |
+| `GET /api/v1/tenants/{tenantId}/approval-tasks/{taskId}/decisions` | `APPROVAL_TASK_READ` | Returns the task's decision history; caller must match the assignment. |
+| `POST /api/v1/tenants/{tenantId}/approval-tasks/{taskId}/approve` or `/reject` | `APPROVAL_DECIDE` | Accepts optional `{comment}` (maximum 2,000 characters), records one decision, and returns the task. Approval resumes the workflow; rejection fails it. A duplicate/late decision returns 409. |
+
+Approval role assignment is resolved within the workflow tenant; requester-manager assignment requires an active requester employee, active manager employee, and active manager membership. Decisions require both the relevant permission and assignment, and self-approval is denied unless explicitly enabled in the published workflow. Cancellation also cancels pending approval tasks and closes any active step attempt. Whitespace-only decision comments are stored as absent.
+
+The runtime persists step executions and per-attempt results/statuses, but there is currently no API for reading step-execution or attempt history; the approval decision-history route is separate. `WORKFLOW_RUN_READ` grants access to the full input, context, and output values, so tenants must limit this permission when runs can contain sensitive data. Workflow execution and approval APIs are implemented; notifications, audit-event, and document APIs are not implemented.
 
 Errors use centralized JSON structures. Validation failures return 400 with `VALIDATION_ERROR` and field errors; disabled registration returns 403 `REGISTRATION_DISABLED`; duplicate registration conflicts use a generic 409; invalid login returns generic 401 `INVALID_CREDENTIALS`; missing authentication returns 401 `UNAUTHORIZED`; denied method authorization returns structured 403.

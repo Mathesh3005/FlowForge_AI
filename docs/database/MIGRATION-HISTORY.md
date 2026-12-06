@@ -1,6 +1,6 @@
 # Migration History
 
-Applied migrations V1–V9 were not modified. V10 adds workflow runtime context/fencing columns and seeds runtime/approval permissions and grants. Phase 4.1 full verification applied and validated V1–V10 against Testcontainers PostgreSQL 18.7.
+Applied migrations V1–V10 were not modified. V11 extends the `step_attempts.status` check constraint to permit `CANCELLED`, matching the entity status used when an active workflow is cancelled. The 2026-12-06 `clean verify` run passed with Testcontainers PostgreSQL and Flyway applied/validated V1–V11; see `../testing/TEST-RESULTS.md` for exact test results.
 
 | Migration | Schema scope |
 |---|---|
@@ -14,5 +14,6 @@ Applied migrations V1–V9 were not modified. V10 adds workflow runtime context/
 | V8 `seed_tenant_rbac_permissions` | Idempotently seeds operation-based permissions and tenant-scoped built-in roles/grants; does not alter V1–V7 tables. |
 | V9 `seed_workflow_permissions` | Seeds workflow definition read/create/update/publish permissions. |
 | V10 `workflow_runtime_foundation` | Adds object-shaped `workflow_instances.context_data`, nullable unique `step_executions.lease_token` fencing, and `WORKFLOW_EXECUTE`, `WORKFLOW_RUN_READ`, `WORKFLOW_RUN_CANCEL`, `APPROVAL_TASK_READ`, and `APPROVAL_DECIDE` with built-in role grants. |
+| V11 `cancelled_step_attempts` | Extends the `step_attempts.status` check constraint with `CANCELLED`; V1–V10 remain unchanged. |
 
 Schema presence is not equivalent to application support; see `../implementation/IMPLEMENTATION-STATUS.md`.

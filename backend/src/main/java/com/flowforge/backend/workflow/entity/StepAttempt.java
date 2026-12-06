@@ -94,6 +94,14 @@ public class StepAttempt {
         finishedAt = now;
     }
 
+    public void cancel(Instant now) {
+        requireRunning();
+        status = StepAttemptStatus.CANCELLED;
+        errorCode = "WORKFLOW_CANCELLED";
+        errorDetails = Map.of("message", "The workflow instance was cancelled.");
+        finishedAt = now;
+    }
+
     private void requireRunning() {
         if (status != StepAttemptStatus.RUNNING) throw new IllegalStateException("Only running attempts can finish.");
     }

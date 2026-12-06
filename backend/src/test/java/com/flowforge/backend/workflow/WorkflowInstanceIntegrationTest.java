@@ -1,6 +1,7 @@
 package com.flowforge.backend.workflow;
 
 import com.flowforge.backend.integration.AuthenticatedApiIntegrationTest;
+import com.flowforge.backend.workflow.repository.ApprovalDecisionRepository;
 import com.flowforge.backend.workflow.repository.StepAttemptRepository;
 import com.flowforge.backend.workflow.repository.StepExecutionRepository;
 import com.flowforge.backend.workflow.repository.WorkflowInstanceRepository;
@@ -17,6 +18,8 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
 import java.util.Map;
@@ -28,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -59,6 +63,9 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
     private WorkflowInstanceRepository workflowInstanceRepository;
 
     @Autowired
+    private ApprovalDecisionRepository approvalDecisionRepository;
+
+    @Autowired
     private WorkflowExecutionFinalizer executionFinalizer;
 
     @Autowired
@@ -66,6 +73,9 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Test
     void startsPublishedWorkflowWithIdempotencyAndTenantScopedReadApis() throws Exception {
@@ -196,6 +206,34 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
                         .session(owner.session()).with(csrf()))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("WORKFLOW_INSTANCE_NOT_CANCELLABLE"));
+    }
+
+    @Test
+    void cancellingClaimedExecutionClosesAttemptAndFencesLateResult() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "cancel-claimed-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+        WorkflowExecutionClaim claim = executionClaimService.claimNext().orElseThrow();
+
+        mockMvc.perform(post(INSTANCES + "/{instanceId}/cancel", tenantId, instanceId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+
+        var execution = stepExecutionRepository.findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(
+                tenantId, instanceId).getFirst();
+        var attempts = stepAttemptRepository.findByTenantIdAndStepExecutionIdOrderByAttemptNumberAsc(
+                tenantId, execution.getId());
+        assertEquals("CANCELLED", execution.getStatus().name());
+        assertEquals("CANCELLED", attempts.getFirst().getStatus().name());
+        assertFalse(executionFinalizer.finalizeResult(claim,
+                StepProcessingResult.failure("LATE_RESULT", "Stale result", true)));
     }
 
     @Test
@@ -430,6 +468,64 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
     }
 
     @Test
+    void concurrentCancellationWaitsForClaimAndCancelsTheActiveAttempt() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "cancel-claim-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(),
+                                Map.of("name", "cancel race")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        CountDownLatch claimPrepared = new CountDownLatch(1);
+        CountDownLatch releaseClaim = new CountDownLatch(1);
+        CountDownLatch cancellationStarted = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var claim = executor.submit(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                assertTrue(executionClaimService.claimNext().isPresent());
+                claimPrepared.countDown();
+                try {
+                    assertTrue(releaseClaim.await(10, TimeUnit.SECONDS));
+                } catch (InterruptedException exception) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(exception);
+                }
+            }));
+
+            assertTrue(claimPrepared.await(10, TimeUnit.SECONDS));
+            var cancellation = executor.submit(() -> {
+                cancellationStarted.countDown();
+                return mockMvc.perform(post(INSTANCES + "/{instanceId}/cancel", tenantId, instanceId)
+                                .session(owner.session()).with(csrf()))
+                        .andReturn();
+            });
+            try {
+                assertTrue(cancellationStarted.await(10, TimeUnit.SECONDS));
+                assertTrue(awaitStepExecutionLockWait(), "Cancellation should wait for the in-flight claim.");
+            } finally {
+                releaseClaim.countDown();
+            }
+
+            claim.get(15, TimeUnit.SECONDS);
+            MvcResult cancelled = cancellation.get(15, TimeUnit.SECONDS);
+            assertEquals(200, cancelled.getResponse().getStatus());
+        }
+
+        assertEquals("CANCELLED", workflowInstanceRepository.findByTenantIdAndId(tenantId, instanceId)
+                .orElseThrow().getStatus().name());
+        var step = stepExecutionRepository.findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(tenantId, instanceId)
+                .getFirst();
+        assertEquals("CANCELLED", step.getStatus().name());
+        assertEquals("CANCELLED", stepAttemptRepository
+                .findByTenantIdAndStepExecutionIdAndAttemptNumber(tenantId, step.getId(), step.getAttemptCount())
+                .orElseThrow().getStatus().name());
+    }
+
+    @Test
     void roleAssignedApprovalResumesWorkflowAndRecordsDecisionHistory() throws Exception {
         TestUser owner = createUser();
         TestUser outsider = createUser();
@@ -457,11 +553,12 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
                 .andExpect(status().isForbidden());
         mockMvc.perform(post("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/approve", tenantId, taskId)
                         .session(owner.session()).with(csrf()).contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("comment", "Approved"))))
+                        .content(objectMapper.writeValueAsString(Map.of("comment", "   "))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
-        mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/decisions", tenantId, taskId)
+        MvcResult decisions = mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/decisions", tenantId, taskId)
                         .session(owner.session()))
-                .andExpect(status().isOk()).andExpect(jsonPath("$[0].decision").value("APPROVED"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].decision").value("APPROVED")).andReturn();
+        assertTrue(objectMapper.readTree(decisions.getResponse().getContentAsString()).get(0).get("comment").isNull());
         mockMvc.perform(post("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/approve", tenantId, taskId)
                         .session(owner.session()).with(csrf()).contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("comment", "Duplicate"))))
@@ -501,6 +598,36 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
         mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/decisions", tenantId, taskId)
                         .session(owner.session()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$[0].decision").value("REJECTED"));
+    }
+
+    @Test
+    void approvalDecisionTreatsWhitespaceOnlyCommentAsAbsent() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId, approvalWorkflowDefinition());
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "approval-blank-comment-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "approval")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        drainPendingWork();
+        MvcResult pendingTasks = mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks", tenantId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andReturn();
+        UUID taskId = UUID.fromString(objectMapper.readTree(pendingTasks.getResponse().getContentAsString())
+                .path("content").get(0).path("id").asString());
+
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/approve", tenantId, taskId)
+                        .session(owner.session()).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("comment", "   "))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
+
+        var decision = approvalDecisionRepository.findByTenantIdAndApprovalTaskIdOrderByDecidedAtAsc(tenantId, taskId)
+                .getFirst();
+        assertNull(decision.getComment());
     }
 
     private String startAtSameTime(TestUser owner, UUID tenantId, String key, Map<String, Object> request,
@@ -638,6 +765,17 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
             if (!executionDispatcher.dispatchOne()) return;
         }
         throw new AssertionError("Workflow dispatch did not drain pending test work.");
+    }
+
+    private boolean awaitStepExecutionLockWait() throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            Integer waiting = jdbcTemplate.queryForObject("select count(*) from pg_stat_activity " +
+                    "where wait_event_type = 'Lock' and query ilike '%step_executions%'", Integer.class);
+            if (waiting != null && waiting > 0) return true;
+            Thread.sleep(25);
+        }
+        return false;
     }
 
     private static Map<String, Object> startRequest(UUID workflowId, Map<String, Object> input) {

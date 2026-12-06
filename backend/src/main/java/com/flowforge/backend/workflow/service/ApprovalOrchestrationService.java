@@ -134,7 +134,7 @@ public class ApprovalOrchestrationService {
         Instant now = Instant.now();
         task.decide(decisionType, now);
         approvalDecisionRepository.save(new ApprovalDecision(tenantId, taskId, actor.getId(), decisionType,
-                comment == null ? null : comment.trim(), now));
+                normalizeComment(comment), now));
         if (decisionType == ApprovalDecisionType.APPROVED) {
             WorkflowTransition transition = approvalContinuation(execution);
             execution.approveAfterApproval(Map.of("decision", decisionType.name()), now);
@@ -197,6 +197,11 @@ public class ApprovalOrchestrationService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PAGE",
                     "Page must be non-negative and size must be between 1 and 100.");
         }
+    }
+
+    private static String normalizeComment(String comment) {
+        if (comment == null || comment.isBlank()) return null;
+        return comment.trim();
     }
 
     private static ApprovalDecisionResponse toDecisionResponse(ApprovalDecision decision) {

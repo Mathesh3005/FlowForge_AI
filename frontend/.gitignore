@@ -1,0 +1,7 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+.tsupgrader/runtime-validation/standalone-result.json

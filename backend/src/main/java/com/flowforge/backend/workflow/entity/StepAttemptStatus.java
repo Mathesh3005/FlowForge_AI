@@ -4,5 +4,6 @@ public enum StepAttemptStatus {
     RUNNING,
     SUCCEEDED,
     FAILED,
-    TIMED_OUT
+    TIMED_OUT,
+    CANCELLED
 }

@@ -1064,11 +1064,12 @@ At minimum, verify:
 ## 18. Contract Readiness
 
 Workflow definition, versioning, validation, transition, permission, and
-publication-concurrency behavior are implemented as described in section
-6. Workflow instance execution, approval assignment/manager resolution,
-and invitation policy remain separate decisions for their future
-milestones. The current session/CSRF authentication model is documented
-in section 3.
-
-**Next implementation scope:** workflow instance execution and its
-approval, audit, and notification integrations.
+publication-concurrency behavior are implemented. Workflow instance
+execution and approval assignment/manager resolution are also implemented;
+see `api/API-DOCUMENTATION.md` for the actual routes and current behavior.
+This contract remains a design reference and includes planned behavior that
+is not implemented, including notification and audit integrations. The
+current session/CSRF authentication model is documented in section 3. The
+current audit verification status and limitations are tracked in
+`testing/TEST-RESULTS.md`; implementation does not imply production
+readiness.

@@ -38,6 +38,12 @@ public interface StepExecutionRepository extends JpaRepository<StepExecution, UU
     List<StepExecution> findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(UUID tenantId, UUID instanceId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from StepExecution s where s.tenantId = :tenantId " +
+            "and s.workflowInstanceId = :instanceId order by s.createdAt asc")
+    List<StepExecution> findForUpdateByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(
+            @Param("tenantId") UUID tenantId, @Param("instanceId") UUID instanceId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from StepExecution s where s.tenantId = :tenantId and s.id = :id")
     Optional<StepExecution> findForUpdate(@Param("tenantId") UUID tenantId, @Param("id") UUID id);
 }

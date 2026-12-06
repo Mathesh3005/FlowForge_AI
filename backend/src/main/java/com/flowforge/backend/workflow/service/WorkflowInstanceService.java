@@ -9,9 +9,12 @@ import com.flowforge.backend.workflow.dto.StartWorkflowRequest;
 import com.flowforge.backend.workflow.dto.WorkflowInstanceDetailResponse;
 import com.flowforge.backend.workflow.dto.WorkflowInstanceSummaryResponse;
 import com.flowforge.backend.workflow.entity.ApprovalTaskStatus;
+import com.flowforge.backend.workflow.entity.StepAttemptStatus;
+import com.flowforge.backend.workflow.entity.StepExecutionStatus;
 import com.flowforge.backend.workflow.entity.WorkflowInstance;
 import com.flowforge.backend.workflow.entity.WorkflowInstanceStatus;
 import com.flowforge.backend.workflow.repository.ApprovalTaskRepository;
+import com.flowforge.backend.workflow.repository.StepAttemptRepository;
 import com.flowforge.backend.workflow.repository.StepExecutionRepository;
 import com.flowforge.backend.workflow.repository.WorkflowInstanceRepository;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -29,6 +32,7 @@ public class WorkflowInstanceService {
 
     private final WorkflowInstanceRepository instanceRepository;
     private final StepExecutionRepository stepExecutionRepository;
+    private final StepAttemptRepository stepAttemptRepository;
     private final ApprovalTaskRepository approvalTaskRepository;
     private final TenantAccessService tenantAccessService;
     private final RbacService rbacService;
@@ -36,11 +40,13 @@ public class WorkflowInstanceService {
 
     public WorkflowInstanceService(WorkflowInstanceRepository instanceRepository,
                                    StepExecutionRepository stepExecutionRepository,
+                                   StepAttemptRepository stepAttemptRepository,
                                    ApprovalTaskRepository approvalTaskRepository,
                                    TenantAccessService tenantAccessService, RbacService rbacService,
                                    WorkflowInstanceCreationService creationService) {
         this.instanceRepository = instanceRepository;
         this.stepExecutionRepository = stepExecutionRepository;
+        this.stepAttemptRepository = stepAttemptRepository;
         this.approvalTaskRepository = approvalTaskRepository;
         this.tenantAccessService = tenantAccessService;
         this.rbacService = rbacService;
@@ -91,12 +97,18 @@ public class WorkflowInstanceService {
             throw new ApiException(HttpStatus.CONFLICT, "WORKFLOW_INSTANCE_NOT_CANCELLABLE",
                     "Only active workflow instances can be cancelled.");
         }
-        stepExecutionRepository.findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(tenantId, instanceId)
+        stepExecutionRepository.findForUpdateByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(tenantId, instanceId)
                 .forEach(step -> {
                     approvalTaskRepository.findByTenantIdAndStepExecutionId(tenantId, step.getId())
                             .ifPresent(task -> approvalTaskRepository.findForUpdate(tenantId, task.getId())
                                     .filter(lockedTask -> lockedTask.getStatus() == ApprovalTaskStatus.PENDING)
                                     .ifPresent(lockedTask -> lockedTask.cancel(now)));
+                    if (step.getStatus() == StepExecutionStatus.RUNNING) {
+                        stepAttemptRepository.findByTenantIdAndStepExecutionIdAndAttemptNumber(tenantId, step.getId(),
+                                        step.getAttemptCount())
+                                .filter(attempt -> attempt.getStatus() == StepAttemptStatus.RUNNING)
+                                .ifPresent(attempt -> attempt.cancel(now));
+                    }
                     step.cancel(now);
                 });
         instanceRepository.save(instance);
