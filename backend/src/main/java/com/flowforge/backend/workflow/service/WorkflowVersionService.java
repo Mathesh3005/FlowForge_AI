@@ -304,10 +304,7 @@ public class WorkflowVersionService {
     }
 
     private static void validateInputSchema(Map<String, Object> inputSchema) {
-        if (!"object".equals(inputSchema.get("type"))) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_INPUT_SCHEMA",
-                    "Workflow input schemas must describe a JSON object.");
-        }
+        WorkflowInputValidator.validateSchema(inputSchema);
     }
 
     private static String normalizeTriggerType(String triggerType) {

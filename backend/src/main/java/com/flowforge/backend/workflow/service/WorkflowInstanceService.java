@@ -1,0 +1,167 @@
+package com.flowforge.backend.workflow.service;
+
+import com.flowforge.backend.common.dto.PageResponse;
+import com.flowforge.backend.common.exception.ApiException;
+import com.flowforge.backend.common.tenant.TenantAccessService;
+import com.flowforge.backend.membership.entity.TenantMembership;
+import com.flowforge.backend.rbac.service.RbacService;
+import com.flowforge.backend.workflow.dto.StartWorkflowRequest;
+import com.flowforge.backend.workflow.dto.WorkflowInstanceDetailResponse;
+import com.flowforge.backend.workflow.dto.WorkflowInstanceSummaryResponse;
+import com.flowforge.backend.workflow.entity.ApprovalTaskStatus;
+import com.flowforge.backend.workflow.entity.WorkflowInstance;
+import com.flowforge.backend.workflow.entity.WorkflowInstanceStatus;
+import com.flowforge.backend.workflow.repository.ApprovalTaskRepository;
+import com.flowforge.backend.workflow.repository.StepExecutionRepository;
+import com.flowforge.backend.workflow.repository.WorkflowInstanceRepository;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.UUID;
+
+@Service
+public class WorkflowInstanceService {
+
+    private final WorkflowInstanceRepository instanceRepository;
+    private final StepExecutionRepository stepExecutionRepository;
+    private final ApprovalTaskRepository approvalTaskRepository;
+    private final TenantAccessService tenantAccessService;
+    private final RbacService rbacService;
+    private final WorkflowInstanceCreationService creationService;
+
+    public WorkflowInstanceService(WorkflowInstanceRepository instanceRepository,
+                                   StepExecutionRepository stepExecutionRepository,
+                                   ApprovalTaskRepository approvalTaskRepository,
+                                   TenantAccessService tenantAccessService, RbacService rbacService,
+                                   WorkflowInstanceCreationService creationService) {
+        this.instanceRepository = instanceRepository;
+        this.stepExecutionRepository = stepExecutionRepository;
+        this.approvalTaskRepository = approvalTaskRepository;
+        this.tenantAccessService = tenantAccessService;
+        this.rbacService = rbacService;
+        this.creationService = creationService;
+    }
+
+    public StartResult start(UUID userId, UUID tenantId, String idempotencyKey, StartWorkflowRequest request) {
+        TenantMembership requester = requirePermission(userId, tenantId, "WORKFLOW_EXECUTE");
+        String key = normalizeIdempotencyKey(idempotencyKey);
+        WorkflowInstance existing = findExisting(tenantId, requester.getId(), key);
+        if (existing != null) {
+            requireSameRequest(existing, request);
+            return new StartResult(toDetail(existing), false);
+        }
+
+        try {
+            WorkflowInstanceCreationService.CreationResult result = creationService.create(tenantId, request.workflowId(), requester.getId(), key,
+                    request);
+            return new StartResult(toDetail(result.instance()), result.created());
+        } catch (DataIntegrityViolationException exception) {
+            WorkflowInstance concurrent = findExisting(tenantId, requester.getId(), key);
+            if (concurrent == null) {
+                throw new ApiException(HttpStatus.CONFLICT, "WORKFLOW_START_CONFLICT",
+                        "The workflow could not be started with these details.", exception);
+            }
+            requireSameRequest(concurrent, request);
+            return new StartResult(toDetail(concurrent), false);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public WorkflowInstanceDetailResponse get(UUID userId, UUID tenantId, UUID instanceId) {
+        requirePermission(userId, tenantId, "WORKFLOW_RUN_READ");
+        WorkflowInstance instance = instanceRepository.findByTenantIdAndId(tenantId, instanceId)
+                .orElseThrow(WorkflowInstanceService::notFound);
+        return toDetail(instance);
+    }
+
+    @Transactional
+    public WorkflowInstanceDetailResponse cancel(UUID userId, UUID tenantId, UUID instanceId) {
+        requirePermission(userId, tenantId, "WORKFLOW_RUN_CANCEL");
+        WorkflowInstance instance = instanceRepository.findForUpdate(tenantId, instanceId)
+                .orElseThrow(WorkflowInstanceService::notFound);
+        Instant now = Instant.now();
+        try {
+            instance.cancel(now);
+        } catch (IllegalStateException exception) {
+            throw new ApiException(HttpStatus.CONFLICT, "WORKFLOW_INSTANCE_NOT_CANCELLABLE",
+                    "Only active workflow instances can be cancelled.");
+        }
+        stepExecutionRepository.findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(tenantId, instanceId)
+                .forEach(step -> {
+                    approvalTaskRepository.findByTenantIdAndStepExecutionId(tenantId, step.getId())
+                            .ifPresent(task -> approvalTaskRepository.findForUpdate(tenantId, task.getId())
+                                    .filter(lockedTask -> lockedTask.getStatus() == ApprovalTaskStatus.PENDING)
+                                    .ifPresent(lockedTask -> lockedTask.cancel(now)));
+                    step.cancel(now);
+                });
+        instanceRepository.save(instance);
+        return toDetail(instance);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<WorkflowInstanceSummaryResponse> list(UUID userId, UUID tenantId,
+                                                               WorkflowInstanceStatus status, UUID workflowId,
+                                                               int page, int size) {
+        requirePermission(userId, tenantId, "WORKFLOW_RUN_READ");
+        if (page < 0 || size < 1 || size > 100) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PAGE",
+                    "Page must be non-negative and size must be between 1 and 100.");
+        }
+        return PageResponse.from(instanceRepository.search(tenantId, status, workflowId, null,
+                        PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt")))
+                .map(WorkflowInstanceService::toSummary));
+    }
+
+    private WorkflowInstance findExisting(UUID tenantId, UUID membershipId, String key) {
+        return instanceRepository.findByTenantIdAndRequestedByMembershipIdAndIdempotencyKey(tenantId, membershipId,
+                key).orElse(null);
+    }
+
+    private static void requireSameRequest(WorkflowInstance existing, StartWorkflowRequest request) {
+        if (!existing.getWorkflowDefinitionId().equals(request.workflowId())
+                || !existing.getInputData().equals(request.inputData())) {
+            throw new ApiException(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_REUSED",
+                    "The idempotency key was already used for a different request.");
+        }
+    }
+
+    private TenantMembership requirePermission(UUID userId, UUID tenantId, String permission) {
+        TenantMembership membership = tenantAccessService.requireActiveTenantMembership(userId, tenantId);
+        rbacService.requirePermission(userId, tenantId, permission);
+        return membership;
+    }
+
+    private static String normalizeIdempotencyKey(String key) {
+        if (key == null || key.isBlank() || key.length() > 160) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY",
+                    "An idempotency key of 1 to 160 characters is required.");
+        }
+        return key;
+    }
+
+    private static WorkflowInstanceDetailResponse toDetail(WorkflowInstance instance) {
+        return new WorkflowInstanceDetailResponse(instance.getId(), instance.getTenantId(),
+                instance.getWorkflowDefinitionId(), instance.getWorkflowVersionId(),
+                instance.getRequestedByMembershipId(), instance.getStatus(), instance.getInputData(),
+                instance.getContextData(), instance.getOutputData(), instance.getCorrelationId(),
+                instance.getStartedAt(), instance.getCompletedAt(), instance.getCreatedAt(), instance.getUpdatedAt());
+    }
+
+    private static WorkflowInstanceSummaryResponse toSummary(WorkflowInstance instance) {
+        return new WorkflowInstanceSummaryResponse(instance.getId(), instance.getTenantId(),
+                instance.getWorkflowDefinitionId(), instance.getWorkflowVersionId(),
+                instance.getRequestedByMembershipId(), instance.getStatus(), instance.getStartedAt(),
+                instance.getCompletedAt(), instance.getCreatedAt(), instance.getUpdatedAt());
+    }
+
+    private static ApiException notFound() {
+        return new ApiException(HttpStatus.NOT_FOUND, "RESOURCE_NOT_FOUND", "The requested workflow instance was not found.");
+    }
+
+    public record StartResult(WorkflowInstanceDetailResponse instance, boolean created) { }
+}

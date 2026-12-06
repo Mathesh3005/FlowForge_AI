@@ -25,3 +25,12 @@ This verifies the implemented Identity, Tenant, Membership, RBAC, and Employee s
 - Unit coverage includes start/end rules, reachability, cycles, invalid references/configuration, duplicate transitions, and priority conflicts. Integration coverage includes workflow CRUD/archive, cross-tenant and unauthenticated/unauthorized access, version numbering/history/lifecycle, published immutability, concurrent publication, and transition CRUD/cross-version/condition/conflict handling.
 - Database: Testcontainers started PostgreSQL 18.7; Flyway applied and validated V1–V9. No migrations V1–V8 were changed.
 - Non-fatal warnings: optional metadata requests to two Maven repositories returned 401; Java/Mockito dynamic-agent and deprecation notices appeared.
+
+## 2026-12-06 — Workflow runtime foundation (Phase 4.1)
+
+- Command: `backend\mvnw.cmd clean verify` (run from `backend`).
+- Result: **PASS**, exit code 0; all **35 tests passed, 0 failures, 0 errors, 0 skipped**; backend packaged successfully.
+- Database: Testcontainers PostgreSQL 18.7; Flyway applied all V1–V10 migrations and Hibernate schema validation passed. Migrations V1–V9 were not modified.
+- New coverage: runtime entity persistence for workflow instances, step executions, attempts, approval tasks, and decisions; tenant-scoped instance retrieval; valid/invalid state transitions; lease expiration and stale-claim fencing.
+- Non-fatal warnings: optional metadata requests to two Maven feeds returned 401; existing Java/Mockito/Lombok deprecation or instrumentation notices appeared.
+- This validates only Phase 4.1 persistence/state foundation; it does not verify workflow start APIs, dispatch, retries/recovery, cancellation APIs, or approval orchestration.

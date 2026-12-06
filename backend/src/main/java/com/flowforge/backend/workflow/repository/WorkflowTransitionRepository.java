@@ -15,5 +15,8 @@ public interface WorkflowTransitionRepository extends JpaRepository<WorkflowTran
     List<WorkflowTransition> findByTenantIdAndWorkflowVersionIdOrderByPriorityAsc(UUID tenantId,
                                                                                    UUID workflowVersionId);
 
+    List<WorkflowTransition> findByTenantIdAndWorkflowVersionIdAndSourceStepIdOrderByPriorityAsc(
+            UUID tenantId, UUID workflowVersionId, UUID sourceStepId);
+
     void deleteByTenantIdAndWorkflowVersionId(UUID tenantId, UUID workflowVersionId);
 }

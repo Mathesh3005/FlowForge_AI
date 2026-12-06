@@ -23,6 +23,7 @@ public class WorkflowGraphValidator {
 
     private static final Pattern CONDITION_PATH = Pattern.compile(
             "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*");
+    private static final Pattern TASK_CONTEXT_KEY = Pattern.compile("[A-Za-z][A-Za-z0-9_]{0,99}");
     private static final Set<String> CONDITION_OPERATORS = Set.of(
             "EQUALS", "NOT_EQUALS", "GREATER_THAN", "GREATER_THAN_OR_EQUAL",
             "LESS_THAN", "LESS_THAN_OR_EQUAL", "CONTAINS", "EXISTS");
@@ -67,6 +68,7 @@ public class WorkflowGraphValidator {
         Set<Route> routes = new HashSet<>();
         Set<SourcePriority> priorities = new HashSet<>();
         Map<String, Integer> conditionalOutgoing = new HashMap<>();
+        Map<String, Integer> defaultOutgoing = new HashMap<>();
         if (transitions == null) {
             issues.add(issue("TRANSITIONS_REQUIRED", "transitions", "A transition list is required."));
             transitions = List.of();
@@ -103,6 +105,12 @@ public class WorkflowGraphValidator {
                 }
                 if (transition.condition() != null) {
                     conditionalOutgoing.merge(source.stepKey(), 1, Integer::sum);
+                    if (source.type() != WorkflowStepType.CONDITION) {
+                        issues.add(issue("CONDITION_SOURCE_NOT_CONDITION", path + ".condition",
+                                "Only CONDITION steps may have conditional outgoing transitions."));
+                    }
+                } else if (source.type() == WorkflowStepType.CONDITION) {
+                    defaultOutgoing.merge(source.stepKey(), 1, Integer::sum);
                 }
             }
             issues.addAll(validateCondition(transition.condition(), path + ".condition"));
@@ -118,9 +126,22 @@ public class WorkflowGraphValidator {
                 issues.add(issue("END_HAS_OUTGOING", "steps." + step.stepKey(),
                         "The END step cannot have outgoing transitions."));
             }
+            if (step.type() != WorkflowStepType.CONDITION && step.type() != WorkflowStepType.END
+                    && outgoing.size() > 1) {
+                issues.add(issue("MULTIPLE_OUTGOING_TRANSITIONS", "steps." + step.stepKey(),
+                        "Only CONDITION steps may have multiple outgoing transitions."));
+            }
             if (step.type() == WorkflowStepType.CONDITION && conditionalOutgoing.getOrDefault(step.stepKey(), 0) == 0) {
                 issues.add(issue("CONDITION_WITHOUT_ROUTE", "steps." + step.stepKey(),
                         "A CONDITION step requires at least one conditional outgoing transition."));
+            }
+            if (step.type() == WorkflowStepType.CONDITION && defaultOutgoing.getOrDefault(step.stepKey(), 0) > 1) {
+                issues.add(issue("MULTIPLE_DEFAULT_TRANSITIONS", "steps." + step.stepKey(),
+                        "A CONDITION step may have at most one unconditional default transition."));
+            }
+            if (step.type() == WorkflowStepType.APPROVAL && outgoing.size() != 1) {
+                issues.add(issue("APPROVAL_ROUTE_REQUIRED", "steps." + step.stepKey(),
+                        "An APPROVAL step must have exactly one unconditional outgoing transition."));
             }
         }
 
@@ -180,13 +201,28 @@ public class WorkflowGraphValidator {
             return;
         }
         if (step.type() == WorkflowStepType.APPROVAL) {
-            Set<String> allowed = Set.of("assigneeStrategy", "selfApprovalAllowed");
-            if (!allowed.containsAll(configuration.keySet())
-                    || !"REQUESTER_MANAGER".equals(configuration.get("assigneeStrategy"))
+            Object strategy = configuration.get("assigneeStrategy");
+            Set<String> allowed = "ROLE".equals(strategy)
+                    ? Set.of("assigneeStrategy", "roleCode", "selfApprovalAllowed")
+                    : Set.of("assigneeStrategy", "selfApprovalAllowed");
+            boolean assignmentValid = "REQUESTER_MANAGER".equals(strategy)
+                    || ("ROLE".equals(strategy) && configuration.get("roleCode") instanceof String roleCode
+                    && !roleCode.isBlank() && roleCode.length() <= 80);
+            if (!allowed.containsAll(configuration.keySet()) || !assignmentValid
                     || (configuration.containsKey("selfApprovalAllowed")
                     && !(configuration.get("selfApprovalAllowed") instanceof Boolean))) {
                 issues.add(issue("INVALID_STEP_CONFIGURATION", path,
-                        "APPROVAL requires assigneeStrategy REQUESTER_MANAGER and an optional boolean selfApprovalAllowed."));
+                        "APPROVAL requires REQUESTER_MANAGER or ROLE with a valid roleCode, and an optional boolean selfApprovalAllowed."));
+            }
+            return;
+        }
+        if (step.type() == WorkflowStepType.TASK) {
+            Object key = configuration.get("key");
+            if (!configuration.keySet().equals(Set.of("key", "value")) || !(key instanceof String keyValue)
+                    || !TASK_CONTEXT_KEY.matcher(keyValue).matches()
+                    || !configuration.containsKey("value") || !isScalarOrNull(configuration.get("value"))) {
+                issues.add(issue("INVALID_STEP_CONFIGURATION", path,
+                        "TASK configuration must set one scalar context value using a valid key."));
             }
             return;
         }
@@ -240,6 +276,10 @@ public class WorkflowGraphValidator {
 
     private static boolean isScalar(Object value) {
         return value instanceof String || value instanceof Number || value instanceof Boolean;
+    }
+
+    private static boolean isScalarOrNull(Object value) {
+        return value == null || isScalar(value);
     }
 
     private static WorkflowValidationIssue issue(String code, String path, String message) {

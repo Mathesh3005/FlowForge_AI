@@ -1,0 +1,649 @@
+package com.flowforge.backend.workflow;
+
+import com.flowforge.backend.integration.AuthenticatedApiIntegrationTest;
+import com.flowforge.backend.workflow.repository.StepAttemptRepository;
+import com.flowforge.backend.workflow.repository.StepExecutionRepository;
+import com.flowforge.backend.workflow.repository.WorkflowInstanceRepository;
+import com.flowforge.backend.workflow.service.WorkflowExecutionClaimService;
+import com.flowforge.backend.workflow.service.WorkflowExecutionDispatcher;
+import com.flowforge.backend.workflow.service.WorkflowExecutionFinalizer;
+import com.flowforge.backend.workflow.service.WorkflowExecutionRecoveryService;
+import com.flowforge.backend.workflow.service.WorkflowExecutionClaim;
+import com.flowforge.backend.workflow.service.StepProcessingResult;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest(properties = "flowforge.identity.registration-enabled=true")
+@AutoConfigureMockMvc
+class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
+
+    private static final String WORKFLOWS = "/api/v1/tenants/{tenantId}/workflows";
+    private static final String INSTANCES = "/api/v1/tenants/{tenantId}/workflow-instances";
+
+    @Autowired
+    private WorkflowExecutionDispatcher executionDispatcher;
+
+    @Autowired
+    private WorkflowExecutionClaimService executionClaimService;
+
+    @Autowired
+    private StepExecutionRepository stepExecutionRepository;
+
+    @Autowired
+    private StepAttemptRepository stepAttemptRepository;
+
+    @Autowired
+    private WorkflowInstanceRepository workflowInstanceRepository;
+
+    @Autowired
+    private WorkflowExecutionFinalizer executionFinalizer;
+
+    @Autowired
+    private WorkflowExecutionRecoveryService executionRecoveryService;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Test
+    void startsPublishedWorkflowWithIdempotencyAndTenantScopedReadApis() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        String key = "run-" + UUID.randomUUID();
+        Map<String, Object> request = startRequest(workflow.workflowId(), Map.of("name", "Annual leave"));
+
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("RUNNING"))
+                .andExpect(jsonPath("$.workflowVersionId").value(workflow.versionId().toString()))
+                .andReturn();
+        String instanceId = objectMapper.readTree(started.getResponse().getContentAsString()).path("id").asString();
+
+        mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(instanceId));
+        mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(),
+                                Map.of("name", "Different input")))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("IDEMPOTENCY_KEY_REUSED"));
+
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.inputData.name").value("Annual leave"));
+        mockMvc.perform(get(INSTANCES, tenantId).session(owner.session()).param("status", "RUNNING"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1));
+
+        TestUser otherOwner = createUser();
+        UUID otherTenantId = createTenant(otherOwner);
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", otherTenantId, instanceId).session(otherOwner.session()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void validatesInputAndEnforcesExecutePermissionAndPublishedWorkflowRequirement() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+
+        mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "invalid-input")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", 4)))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_WORKFLOW_INPUT"));
+        mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "ok")))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_IDEMPOTENCY_KEY"));
+
+        TestUser employee = createUser();
+        UUID membershipId = invite(owner, tenantId, employee);
+        acceptInvitation(employee, tenantId, membershipId);
+        mockMvc.perform(post(INSTANCES, tenantId).session(employee.session()).with(csrf())
+                        .header("Idempotency-Key", "employee-run").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "ok")))))
+                .andExpect(status().isForbidden());
+
+        MvcResult newWorkflow = mockMvc.perform(post(WORKFLOWS, tenantId).session(owner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("name", "Unpublished", "triggerType", "MANUAL"))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID unpublishedId = UUID.fromString(objectMapper.readTree(newWorkflow.getResponse().getContentAsString())
+                .path("id").asString());
+        mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "unpublished-run").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(unpublishedId, Map.of("name", "ok")))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("WORKFLOW_NOT_EXECUTABLE"));
+    }
+
+    @Test
+    void pinsStartedInstanceToExactPublishedVersion() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow first = createPublishedWorkflow(owner, tenantId);
+        MvcResult createdRun = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "pin-first").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(first.workflowId(), Map.of("name", "first")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(createdRun.getResponse().getContentAsString())
+                .path("id").asString());
+
+        MvcResult draft = mockMvc.perform(post(WORKFLOWS + "/{workflowId}/versions", tenantId, first.workflowId())
+                        .session(owner.session()).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("sourceVersionId", first.versionId()))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID secondVersionId = UUID.fromString(objectMapper.readTree(draft.getResponse().getContentAsString())
+                .path("id").asString());
+        updateDefinition(owner, tenantId, first.workflowId(), secondVersionId);
+        mockMvc.perform(post(WORKFLOWS + "/{workflowId}/versions/{versionId}/publish",
+                        tenantId, first.workflowId(), secondVersionId).session(owner.session()).with(csrf()))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.workflowVersionId").value(first.versionId().toString()));
+        assertNotEquals(first.versionId(), secondVersionId);
+    }
+
+    @Test
+    void cancelsActiveInstanceAndRejectsRepeatedCancellation() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "cancel-run").contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "cancel")))))
+                .andExpect(status().isCreated()).andReturn();
+        String instanceId = objectMapper.readTree(started.getResponse().getContentAsString()).path("id").asString();
+
+        mockMvc.perform(post(INSTANCES + "/{instanceId}/cancel", tenantId, instanceId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"));
+        mockMvc.perform(post(INSTANCES + "/{instanceId}/cancel", tenantId, instanceId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("WORKFLOW_INSTANCE_NOT_CANCELLABLE"));
+    }
+
+    @Test
+    void cancellingApprovalWaitCancelsPendingTaskAndPreventsDecision() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId, approvalWorkflowDefinition());
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "cancel-approval-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "approval")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        drainPendingWork();
+        MvcResult pendingTasks = mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks", tenantId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andReturn();
+        UUID taskId = UUID.fromString(objectMapper.readTree(pendingTasks.getResponse().getContentAsString())
+                .path("content").get(0).path("id").asString());
+
+        mockMvc.perform(post(INSTANCES + "/{instanceId}/cancel", tenantId, instanceId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}", tenantId, taskId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/approve", tenantId, taskId)
+                        .session(owner.session()).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("comment", "Too late"))))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void dispatchesStartToEndAndPersistsStepAttempts() throws Exception {
+        drainPendingWork();
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "dispatch-end-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        assertTrue(executionDispatcher.dispatchOne());
+        assertTrue(executionDispatcher.dispatchOne());
+        assertFalse(executionDispatcher.dispatchOne());
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.outputData.name").value("run"));
+        var executions = stepExecutionRepository.findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(
+                tenantId, instanceId);
+        assertEquals(2, executions.size());
+        assertTrue(executions.stream().allMatch(execution -> execution.getStatus().name().equals("SUCCEEDED")));
+        assertEquals(2, stepAttemptRepository.findByTenantIdAndStepExecutionIdOrderByAttemptNumberAsc(
+                tenantId, executions.getFirst().getId()).size()
+                + stepAttemptRepository.findByTenantIdAndStepExecutionIdOrderByAttemptNumberAsc(
+                tenantId, executions.getLast().getId()).size());
+    }
+
+    @Test
+    void claimsAnExecutionOnlyOnce() throws Exception {
+        drainPendingWork();
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "claim-once-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated());
+
+        assertTrue(executionClaimService.claimNext().isPresent());
+        assertTrue(executionClaimService.claimNext().isEmpty());
+    }
+
+    @Test
+    void retriesFailuresWithinTheConfiguredAttemptLimit() throws Exception {
+        drainPendingWork();
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "retry-run-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        WorkflowExecutionClaim firstClaim = executionClaimService.claimNext().orElseThrow();
+        UUID executionId = firstClaim.executionId();
+        assertTrue(executionFinalizer.finalizeResult(firstClaim,
+                StepProcessingResult.failure("TEMPORARY_FAILURE", "Temporary failure", true)));
+
+        for (int attempt = 2; attempt <= 3; attempt++) {
+            jdbcTemplate.update("UPDATE step_executions SET available_at = CURRENT_TIMESTAMP - INTERVAL '1 second' " +
+                    "WHERE id = ?", executionId);
+            WorkflowExecutionClaim claim = executionClaimService.claimNext().orElseThrow();
+            assertEquals(attempt, claim.attemptNumber());
+            assertTrue(executionFinalizer.finalizeResult(claim,
+                    StepProcessingResult.failure("TEMPORARY_FAILURE", "Temporary failure", true)));
+        }
+
+        var execution = stepExecutionRepository.findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(
+                tenantId, instanceId).getFirst();
+        assertEquals("FAILED", execution.getStatus().name());
+        assertEquals("RETRY_EXHAUSTED", execution.getErrorCode());
+        assertEquals("FAILED", workflowInstanceRepository.findByTenantIdAndId(tenantId, instanceId)
+                .orElseThrow().getStatus().name());
+        assertEquals(3, stepAttemptRepository.findByTenantIdAndStepExecutionIdOrderByAttemptNumberAsc(
+                tenantId, executionId).size());
+    }
+
+    @Test
+    void recoversExpiredLeasesAndRejectsStaleFinalization() throws Exception {
+        drainPendingWork();
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "recovery-run-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        WorkflowExecutionClaim expiredClaim = executionClaimService.claimNext().orElseThrow();
+        jdbcTemplate.update("UPDATE step_executions SET lease_expires_at = CURRENT_TIMESTAMP - INTERVAL '1 second' " +
+                "WHERE id = ?", expiredClaim.executionId());
+
+        assertTrue(executionRecoveryService.recoverExpiredLeases() >= 1);
+        var execution = stepExecutionRepository.findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(
+                tenantId, instanceId).getFirst();
+        assertEquals("READY", execution.getStatus().name());
+        assertEquals("TIMED_OUT", stepAttemptRepository.findByTenantIdAndStepExecutionIdOrderByAttemptNumberAsc(
+                tenantId, execution.getId()).getFirst().getStatus().name());
+        assertFalse(executionFinalizer.finalizeResult(expiredClaim,
+                StepProcessingResult.failure("LATE_RESULT", "Stale result", true)));
+    }
+
+    @Test
+    void executesTaskContextUpdatesAndConditionDefaultRouting() throws Exception {
+        drainPendingWork();
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId, conditionWorkflowDefinition("APPROVED"));
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "condition-route-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        for (int i = 0; i < 5; i++) assertTrue(executionDispatcher.dispatchOne());
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.outputData.approvalStatus").value("PENDING"))
+                .andExpect(jsonPath("$.outputData.route").value("default"));
+    }
+
+    @Test
+    void executesFirstMatchingConditionRoute() throws Exception {
+        drainPendingWork();
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId, conditionWorkflowDefinition("PENDING"));
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "condition-match-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        for (int i = 0; i < 5; i++) assertTrue(executionDispatcher.dispatchOne());
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.outputData.route").value("matched"));
+    }
+
+    @Test
+    void failsConditionWithoutMatchOrDefaultRoute() throws Exception {
+        drainPendingWork();
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId, noMatchWorkflowDefinition());
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "condition-no-match-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        for (int i = 0; i < 3; i++) assertTrue(executionDispatcher.dispatchOne());
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("FAILED"));
+        var executions = stepExecutionRepository.findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(
+                tenantId, instanceId);
+        assertEquals("NO_MATCHING_TRANSITION", executions.getLast().getErrorCode());
+    }
+
+    @Test
+    void concurrentIdenticalStartsReturnTheSameInstance() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        String key = "concurrent-" + UUID.randomUUID();
+        Map<String, Object> request = startRequest(workflow.workflowId(), Map.of("name", "same"));
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> startAtSameTime(owner, tenantId, key, request, ready, start));
+            var second = executor.submit(() -> startAtSameTime(owner, tenantId, key, request, ready, start));
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+            List<String> ids = List.of(first.get(30, TimeUnit.SECONDS), second.get(30, TimeUnit.SECONDS));
+            assertEquals(ids.getFirst(), ids.getLast());
+        }
+    }
+
+    @Test
+    void roleAssignedApprovalResumesWorkflowAndRecordsDecisionHistory() throws Exception {
+        TestUser owner = createUser();
+        TestUser outsider = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId, approvalWorkflowDefinition());
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "approval-run-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "approval")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        drainPendingWork();
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("WAITING_FOR_APPROVAL"));
+        MvcResult pendingTasks = mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks", tenantId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andReturn();
+        UUID taskId = UUID.fromString(objectMapper.readTree(pendingTasks.getResponse().getContentAsString())
+                .path("content").get(0).path("id").asString());
+
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}", tenantId, taskId)
+                        .session(outsider.session()))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/approve", tenantId, taskId)
+                        .session(owner.session()).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("comment", "Approved"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("APPROVED"));
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/decisions", tenantId, taskId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].decision").value("APPROVED"));
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/approve", tenantId, taskId)
+                        .session(owner.session()).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("comment", "Duplicate"))))
+                .andExpect(status().isConflict());
+
+        drainPendingWork();
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("COMPLETED"));
+    }
+
+    @Test
+    void rejectedApprovalFailsWorkflowAndRecordsRejection() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId, approvalWorkflowDefinition());
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "approval-reject-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "approval")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+
+        drainPendingWork();
+        MvcResult pendingTasks = mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks", tenantId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andReturn();
+        UUID taskId = UUID.fromString(objectMapper.readTree(pendingTasks.getResponse().getContentAsString())
+                .path("content").get(0).path("id").asString());
+
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/reject", tenantId, taskId)
+                        .session(owner.session()).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("comment", "Rejected"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("REJECTED"));
+        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("FAILED"));
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/decisions", tenantId, taskId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].decision").value("REJECTED"));
+    }
+
+    private String startAtSameTime(TestUser owner, UUID tenantId, String key, Map<String, Object> request,
+                                   CountDownLatch ready, CountDownLatch start) {
+        ready.countDown();
+        try {
+            if (!start.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out waiting to start concurrent workflow requests.");
+            }
+            MvcResult result = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                            .header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andReturn();
+            if (result.getResponse().getStatus() != 200 && result.getResponse().getStatus() != 201) {
+                throw new IllegalStateException("Workflow start failed with HTTP " + result.getResponse().getStatus());
+            }
+            return objectMapper.readTree(result.getResponse().getContentAsString()).path("id").asString();
+        } catch (Exception exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
+    private PublishedWorkflow createPublishedWorkflow(TestUser owner, UUID tenantId) throws Exception {
+        return createPublishedWorkflow(owner, tenantId, startEndDefinition());
+    }
+
+    private PublishedWorkflow createPublishedWorkflow(TestUser owner, UUID tenantId,
+                                                      Map<String, Object> definition) throws Exception {
+        MvcResult created = mockMvc.perform(post(WORKFLOWS, tenantId).session(owner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("name", "Runtime workflow", "triggerType", "MANUAL"))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID workflowId = UUID.fromString(objectMapper.readTree(created.getResponse().getContentAsString())
+                .path("id").asString());
+        MvcResult versions = mockMvc.perform(get(WORKFLOWS + "/{workflowId}/versions", tenantId, workflowId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andReturn();
+        UUID versionId = UUID.fromString(objectMapper.readTree(versions.getResponse().getContentAsString())
+                .get(0).path("id").asString());
+        updateDefinition(owner, tenantId, workflowId, versionId, definition);
+        mockMvc.perform(post(WORKFLOWS + "/{workflowId}/versions/{versionId}/publish", tenantId, workflowId, versionId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isOk());
+        return new PublishedWorkflow(workflowId, versionId);
+    }
+
+    private void updateDefinition(TestUser owner, UUID tenantId, UUID workflowId, UUID versionId) throws Exception {
+        updateDefinition(owner, tenantId, workflowId, versionId, startEndDefinition());
+    }
+
+    private void updateDefinition(TestUser owner, UUID tenantId, UUID workflowId, UUID versionId,
+                                  Map<String, Object> definition) throws Exception {
+        mockMvc.perform(put(WORKFLOWS + "/{workflowId}/versions/{versionId}/definition", tenantId, workflowId, versionId)
+                        .session(owner.session()).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(definition)))
+                .andExpect(status().isOk());
+    }
+
+    private static Map<String, Object> startEndDefinition() {
+        Map<String, Object> stepStart = Map.of("stepKey", "start", "name", "Start", "type", "START",
+                "configuration", Map.of());
+        Map<String, Object> stepEnd = Map.of("stepKey", "end", "name", "End", "type", "END",
+                "configuration", Map.of());
+        Map<String, Object> definition = Map.of("triggerType", "MANUAL",
+                "inputSchema", Map.of("type", "object", "properties", Map.of("name", Map.of("type", "string")),
+                        "required", List.of("name"), "additionalProperties", false),
+                "definitionMetadata", Map.of(), "steps", List.of(stepStart, stepEnd),
+                "transitions", List.of(Map.of("sourceStepKey", "start", "targetStepKey", "end", "priority", 0)));
+        return definition;
+    }
+
+    private static Map<String, Object> conditionWorkflowDefinition(String conditionValue) {
+        List<Map<String, Object>> steps = List.of(
+                step("start", "START", Map.of()),
+                step("set-status", "TASK", Map.of("key", "approvalStatus", "value", "PENDING")),
+                step("condition", "CONDITION", Map.of()),
+                step("matched", "TASK", Map.of("key", "route", "value", "matched")),
+                step("default", "TASK", Map.of("key", "route", "value", "default")),
+                step("matched-end", "END", Map.of()),
+                step("default-end", "END", Map.of()));
+        List<Map<String, Object>> transitions = List.of(
+                Map.of("sourceStepKey", "start", "targetStepKey", "set-status", "priority", 0),
+                Map.of("sourceStepKey", "set-status", "targetStepKey", "condition", "priority", 0),
+                Map.of("sourceStepKey", "condition", "targetStepKey", "matched", "priority", 0,
+                        "condition", Map.of("path", "approvalStatus", "operator", "EQUALS", "value", conditionValue)),
+                Map.of("sourceStepKey", "condition", "targetStepKey", "default", "priority", 1),
+                Map.of("sourceStepKey", "matched", "targetStepKey", "matched-end", "priority", 0),
+                Map.of("sourceStepKey", "default", "targetStepKey", "default-end", "priority", 0));
+        return Map.of("triggerType", "MANUAL", "inputSchema",
+                Map.of("type", "object", "properties", Map.of("name", Map.of("type", "string")),
+                        "required", List.of("name"), "additionalProperties", false),
+                "definitionMetadata", Map.of(), "steps", steps, "transitions", transitions);
+    }
+
+    private static Map<String, Object> noMatchWorkflowDefinition() {
+        List<Map<String, Object>> steps = List.of(
+                step("start", "START", Map.of()),
+                step("set-status", "TASK", Map.of("key", "approved", "value", false)),
+                step("condition", "CONDITION", Map.of()),
+                step("approved", "TASK", Map.of("key", "result", "value", "approved")),
+                step("end", "END", Map.of()));
+        List<Map<String, Object>> transitions = List.of(
+                Map.of("sourceStepKey", "start", "targetStepKey", "set-status", "priority", 0),
+                Map.of("sourceStepKey", "set-status", "targetStepKey", "condition", "priority", 0),
+                Map.of("sourceStepKey", "condition", "targetStepKey", "approved", "priority", 0,
+                        "condition", Map.of("path", "approved", "operator", "EQUALS", "value", true)),
+                Map.of("sourceStepKey", "approved", "targetStepKey", "end", "priority", 0));
+        return Map.of("triggerType", "MANUAL", "inputSchema",
+                Map.of("type", "object", "properties", Map.of("name", Map.of("type", "string")),
+                        "required", List.of("name"), "additionalProperties", false),
+                "definitionMetadata", Map.of(), "steps", steps, "transitions", transitions);
+    }
+
+    private static Map<String, Object> approvalWorkflowDefinition() {
+        List<Map<String, Object>> steps = List.of(
+                step("start", "START", Map.of()),
+                step("approval", "APPROVAL", Map.of("assigneeStrategy", "ROLE", "roleCode", "TENANT_ADMIN",
+                        "selfApprovalAllowed", true)),
+                step("end", "END", Map.of()));
+        List<Map<String, Object>> transitions = List.of(
+                Map.of("sourceStepKey", "start", "targetStepKey", "approval", "priority", 0),
+                Map.of("sourceStepKey", "approval", "targetStepKey", "end", "priority", 0));
+        return Map.of("triggerType", "MANUAL", "inputSchema",
+                Map.of("type", "object", "properties", Map.of("name", Map.of("type", "string")),
+                        "required", List.of("name"), "additionalProperties", false),
+                "definitionMetadata", Map.of(), "steps", steps, "transitions", transitions);
+    }
+
+    private static Map<String, Object> step(String key, String type, Map<String, Object> configuration) {
+        return Map.of("stepKey", key, "name", key, "type", type, "configuration", configuration);
+    }
+
+    private void drainPendingWork() {
+        for (int i = 0; i < 1_000; i++) {
+            if (!executionDispatcher.dispatchOne()) return;
+        }
+        throw new AssertionError("Workflow dispatch did not drain pending test work.");
+    }
+
+    private static Map<String, Object> startRequest(UUID workflowId, Map<String, Object> input) {
+        return Map.of("workflowId", workflowId, "inputData", input);
+    }
+
+    private record PublishedWorkflow(UUID workflowId, UUID versionId) {
+    }
+}

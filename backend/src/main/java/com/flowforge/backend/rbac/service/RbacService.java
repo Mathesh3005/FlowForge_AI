@@ -252,13 +252,15 @@ public class RbacService {
             case "TENANT_ADMIN" -> Set.of("TENANT_READ", "TENANT_UPDATE", "MEMBERSHIP_READ", "MEMBERSHIP_MANAGE",
                     "ROLE_READ", "ROLE_MANAGE", "EMPLOYEE_READ", "EMPLOYEE_CREATE", "EMPLOYEE_UPDATE",
                     "EMPLOYEE_STATUS_MANAGE", "WORKFLOW_READ", "WORKFLOW_CREATE", "WORKFLOW_UPDATE",
-                    "WORKFLOW_PUBLISH");
+                    "WORKFLOW_PUBLISH", "WORKFLOW_EXECUTE", "WORKFLOW_RUN_READ", "WORKFLOW_RUN_CANCEL",
+                    "APPROVAL_TASK_READ", "APPROVAL_DECIDE");
             case "WORKFLOW_ADMIN" -> Set.of("TENANT_READ", "WORKFLOW_READ", "WORKFLOW_CREATE", "WORKFLOW_UPDATE",
-                    "WORKFLOW_PUBLISH");
-            case "MANAGER" -> Set.of("TENANT_READ", "EMPLOYEE_READ", "EMPLOYEE_UPDATE");
+                    "WORKFLOW_PUBLISH", "WORKFLOW_EXECUTE", "WORKFLOW_RUN_READ", "WORKFLOW_RUN_CANCEL");
+            case "MANAGER" -> Set.of("TENANT_READ", "EMPLOYEE_READ", "EMPLOYEE_UPDATE", "WORKFLOW_RUN_READ",
+                    "APPROVAL_TASK_READ", "APPROVAL_DECIDE");
             case "EMPLOYEE" -> Set.of("TENANT_READ");
             case "AUDITOR" -> Set.of("TENANT_READ", "MEMBERSHIP_READ", "ROLE_READ", "EMPLOYEE_READ",
-                    "WORKFLOW_READ");
+                    "WORKFLOW_READ", "WORKFLOW_RUN_READ", "APPROVAL_TASK_READ");
             default -> Set.of();
         };
     }

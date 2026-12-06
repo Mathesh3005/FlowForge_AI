@@ -1,6 +1,6 @@
 # Migration History
 
-Applied migrations V1–V7 were not modified. New V8 seeds permissions and tenant-scoped role grants. The full verification run applied and validated V1–V8 against Testcontainers PostgreSQL 18.7.
+Applied migrations V1–V9 were not modified. V10 adds workflow runtime context/fencing columns and seeds runtime/approval permissions and grants. Phase 4.1 full verification applied and validated V1–V10 against Testcontainers PostgreSQL 18.7.
 
 | Migration | Schema scope |
 |---|---|
@@ -12,5 +12,7 @@ Applied migrations V1–V7 were not modified. New V8 seeds permissions and tenan
 | V6 `create_approvals` | Approval tasks and decisions with tenant-safe references, assignment/status constraints, and inbox/history indexes. |
 | V7 `create_notifications_and_audit` | Notifications and audit logs with tenant, recipient/actor, resource, correlation, metadata, and read/event indexes. |
 | V8 `seed_tenant_rbac_permissions` | Idempotently seeds operation-based permissions and tenant-scoped built-in roles/grants; does not alter V1–V7 tables. |
+| V9 `seed_workflow_permissions` | Seeds workflow definition read/create/update/publish permissions. |
+| V10 `workflow_runtime_foundation` | Adds object-shaped `workflow_instances.context_data`, nullable unique `step_executions.lease_token` fencing, and `WORKFLOW_EXECUTE`, `WORKFLOW_RUN_READ`, `WORKFLOW_RUN_CANCEL`, `APPROVAL_TASK_READ`, and `APPROVAL_DECIDE` with built-in role grants. |
 
 Schema presence is not equivalent to application support; see `../implementation/IMPLEMENTATION-STATUS.md`.

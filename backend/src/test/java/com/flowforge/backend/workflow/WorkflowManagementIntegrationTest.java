@@ -291,7 +291,8 @@ class WorkflowManagementIntegrationTest extends AuthenticatedApiIntegrationTest 
     private static Map<String, Object> validDefinition() {
         return Map.of("triggerType", "MANUAL", "inputSchema", Map.of("type", "object"),
                 "definitionMetadata", Map.of(),
-                "steps", List.of(step("start", "START", Map.of()), step("task", "TASK", Map.of()),
+                "steps", List.of(step("start", "START", Map.of()),
+                        step("task", "TASK", Map.of("key", "reviewStatus", "value", "PENDING")),
                         step("end", "END", Map.of())),
                 "transitions", List.of(Map.of("sourceStepKey", "start", "targetStepKey", "task", "priority", 0),
                         Map.of("sourceStepKey", "task", "targetStepKey", "end", "priority", 0)));

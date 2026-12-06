@@ -15,6 +15,8 @@ public interface EmployeeRepository extends JpaRepository<Employee, UUID> {
 
     Optional<Employee> findByTenantIdAndId(UUID tenantId, UUID id);
 
+    Optional<Employee> findByTenantIdAndMembershipId(UUID tenantId, UUID membershipId);
+
     boolean existsByTenantIdAndEmployeeNumber(UUID tenantId, String employeeNumber);
 
     @Query("select e from Employee e where e.tenantId = :tenantId " +

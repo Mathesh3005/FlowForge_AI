@@ -81,6 +81,28 @@ class WorkflowGraphValidatorTest {
                 "INVALID_CONDITION_OPERATOR", "DUPLICATE_TRANSITION", "TRANSITION_PRIORITY_CONFLICT");
     }
 
+    @Test
+    void allowsOneConditionDefaultAndRejectsMultipleDefaultsOrTaskBranches() {
+        WorkflowValidationResponse valid = validator.validate(
+                List.of(step("start", WorkflowStepType.START, Map.of()),
+                        step("condition", WorkflowStepType.CONDITION, Map.of()),
+                        step("matched", WorkflowStepType.END, Map.of()),
+                        step("fallback", WorkflowStepType.END, Map.of())),
+                List.of(transition("start", "condition", null, 0),
+                        transition("condition", "matched", condition("EQUALS", true), 0),
+                        transition("condition", "fallback", null, 1)));
+        assertTrue(valid.valid(), () -> valid.issues().toString());
+
+        WorkflowValidationResponse invalid = validator.validate(
+                List.of(step("start", WorkflowStepType.START, Map.of()),
+                        step("task", WorkflowStepType.TASK, Map.of("key", "flag", "value", true)),
+                        step("end", WorkflowStepType.END, Map.of()),
+                        step("fallback", WorkflowStepType.END, Map.of())),
+                List.of(transition("start", "task", null, 0), transition("task", "end", null, 0),
+                        transition("task", "fallback", null, 1)));
+        assertHasIssues(invalid, "MULTIPLE_OUTGOING_TRANSITIONS");
+    }
+
     private static void assertHasIssues(WorkflowValidationResponse result, String... codes) {
         Set<String> actual = result.issues().stream().map(issue -> issue.code()).collect(java.util.stream.Collectors.toSet());
         for (String code : codes) {
