@@ -13,3 +13,15 @@
 - Earlier intermediate assertions on a fixed CSRF header/cookie were environment-sensitive; the test now validates that the CSRF endpoint returns a non-empty header name and token. Final full verification passed.
 
 This verifies the implemented Identity, Tenant, Membership, RBAC, and Employee scopes. It does not verify unimplemented modules or constitute a complete security review.
+
+## 2026-12-06 — Workflow definition milestone verification
+
+- Commands run from the repository root:
+  - `.\FlowForge-AI\backend\mvnw.cmd -f FlowForge-AI\backend\pom.xml -Dtest=WorkflowGraphValidatorTest test`
+  - `.\FlowForge-AI\backend\mvnw.cmd -f FlowForge-AI\backend\pom.xml -Dtest=WorkflowManagementIntegrationTest test`
+  - `.\FlowForge-AI\backend\mvnw.cmd -f FlowForge-AI\backend\pom.xml verify`
+- Full result: **PASS**, 31 tests run, 0 failures, 0 errors, 0 skipped; backend packaging completed.
+- Workflow targeted results: graph unit tests 4/4 and PostgreSQL integration tests 5/5.
+- Unit coverage includes start/end rules, reachability, cycles, invalid references/configuration, duplicate transitions, and priority conflicts. Integration coverage includes workflow CRUD/archive, cross-tenant and unauthenticated/unauthorized access, version numbering/history/lifecycle, published immutability, concurrent publication, and transition CRUD/cross-version/condition/conflict handling.
+- Database: Testcontainers started PostgreSQL 18.7; Flyway applied and validated V1–V9. No migrations V1–V8 were changed.
+- Non-fatal warnings: optional metadata requests to two Maven repositories returned 401; Java/Mockito dynamic-agent and deprecation notices appeared.

@@ -113,23 +113,16 @@ diagnostics. - Do not return raw exception messages to clients.
 
 ### 3.1 Authentication strategy
 
-The final access-token/session mechanism must be selected before
-implementation. This contract assumes bearer access tokens for protected
-endpoints:
+The current backend uses session authentication for protected endpoints;
+clients must retain the session cookie. State-changing requests also
+require a CSRF token. Bearer authentication is not implemented.
 
 ``` http
 Authorization: Bearer <access-token>
 ```
 
-If refresh tokens are implemented: - Keep refresh tokens in secure,
-HttpOnly, Secure, SameSite cookies for browser clients where the chosen
-architecture supports it. - Do not expose long-lived refresh tokens to
-browser local storage. - Rotate refresh tokens and revoke the token
-family on detected reuse. - Apply CSRF protection to
-cookie-authenticated state-changing requests.
-
-Do not implement both cookie and bearer authentication casually;
-document the selected browser security model.
+Any future authentication strategy change must update this contract and
+the browser security model together.
 
 ### 3.2 Tenant context
 
@@ -358,21 +351,30 @@ membership ownership are immutable through this endpoint.
 
 ## 6. Workflow Definition Endpoints
 
+The implemented tenant-scoped base path is
+`/api/v1/tenants/{tenantId}/workflows`. All routes require an authenticated
+session, an active tenant membership, and the permission shown below.
+Missing or cross-tenant resources return `404`; missing permissions return
+`403`. Unsafe methods require CSRF protection.
+
 ### 6.1 List workflows
 
-`GET /workflows?page=0&size=20&status=DRAFT`
+`GET /api/v1/tenants/{tenantId}/workflows?search=&status=DRAFT&page=0&size=20&sort=updatedAt&direction=desc`
 
-Permission: `workflow.definition.read`.
+Permission: `WORKFLOW_READ`.
 
-Supported filters: - `status` - `search` - `createdBy` - `updatedAfter`
+Supported filters are `search` and `status` (`DRAFT`, `PUBLISHED`, or
+`ARCHIVED`). Search is limited to 100 characters; page size is 1–100.
+Sort fields are `name`, `status`, `createdAt`, and `updatedAt`; direction
+must be `asc` or `desc`.
 
 Success: paginated workflow summaries.
 
 ### 6.2 Create workflow draft
 
-`POST /workflows`
+`POST /api/v1/tenants/{tenantId}/workflows`
 
-Permission: `workflow.definition.create`.
+Permission: `WORKFLOW_CREATE`.
 
 Request:
 
@@ -384,7 +386,8 @@ Request:
 }
 ```
 
-Success: `201 Created`
+Only `MANUAL` triggers are supported. Creation returns `201 Created` and
+also creates the initial empty `DRAFT` version (version number 1).
 
 ``` json
 {
@@ -399,18 +402,29 @@ Success: `201 Created`
 
 ### 6.3 Get workflow definition
 
-`GET /workflows/{workflowId}`
+`GET /api/v1/tenants/{tenantId}/workflows/{workflowId}`
 
-Permission: `workflow.definition.read`.
+Permission: `WORKFLOW_READ`.
 
 Returns workflow metadata and version summaries. It must not return
 another tenant's workflow.
 
+### Workflow metadata and lifecycle
+
+`PUT /api/v1/tenants/{tenantId}/workflows/{workflowId}` updates `name` and
+`description` and returns `200 OK`. Permission: `WORKFLOW_UPDATE`. Archived
+workflows must be activated before metadata or versions can be edited.
+
+`POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/activate` returns
+`200 OK` and requires an existing published version. `POST
+/api/v1/tenants/{tenantId}/workflows/{workflowId}/archive` returns `200 OK`.
+Both require `WORKFLOW_UPDATE`.
+
 ### 6.4 Create a new draft version
 
-`POST /workflows/{workflowId}/versions`
+`POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions`
 
-Permission: `workflow.definition.update`.
+Permission: `WORKFLOW_UPDATE`.
 
 Request:
 
@@ -420,24 +434,27 @@ Request:
 }
 ```
 
-`sourceVersionId` is optional. If omitted, create an empty draft
-according to product behavior. If supplied, copy the selected version
-into a new editable draft. Never modify a published version in place.
+`sourceVersionId` is optional. If omitted, create an empty draft with a
+`MANUAL` trigger and an object input schema. If supplied, copy the selected
+version's definition into a new draft. Version numbers are unique and
+allocated under a workflow lock. Published version contents are immutable.
 
 Success: `201 Created`.
 
 ### 6.5 Get workflow version
 
-`GET /workflows/{workflowId}/versions/{versionId}`
+`GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}`
+
+Permission: `WORKFLOW_READ`.
 
 Returns: - Version metadata - Input schema - Step definitions -
 Transitions - Publication information
 
 ### 6.6 Save workflow version configuration
 
-`PUT /workflows/{workflowId}/versions/{versionId}/definition`
+`PUT /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/definition`
 
-Permission: `workflow.definition.update`.
+Permission: `WORKFLOW_UPDATE`.
 
 Request:
 
@@ -445,14 +462,7 @@ Request:
 {
   "triggerType": "MANUAL",
   "inputSchema": {
-    "type": "object",
-    "required": ["startDate", "endDate", "reason"],
-    "properties": {
-      "startDate": {"type": "string", "format": "date"},
-      "endDate": {"type": "string", "format": "date"},
-      "reason": {"type": "string", "minLength": 5, "maxLength": 1000}
-    },
-    "additionalProperties": false
+    "type": "object"
   },
   "steps": [
     {
@@ -495,55 +505,44 @@ Request:
 }
 ```
 
-Rules: - Draft version only; reject updates to published versions. -
-Validate supported step types and configuration schemas. - Validate
-unique step keys and valid transition endpoints. - Validate graph
-reachability, start/end rules, and expression restrictions. - Reject
-arbitrary code, SQL, shell commands, or unbounded expressions. - Enforce
-optimistic concurrency with `If-Match`/ETag or an explicit version
-field.
+Rules: only draft versions may be edited; updates replace the complete
+version definition. `inputSchema` must be a JSON object; deeper JSON Schema
+validation is not implemented. Step and transition arrays are limited to
+500 and 1,000 items respectively. Validation and publication enforce the
+graph and configuration rules described in section 6.10. Arbitrary code,
+SQL, shell commands, and executable expressions are not accepted.
 
 Success: `200 OK` with validated version representation.
 
 ### 6.7 Validate workflow version
 
-`POST /workflows/{workflowId}/versions/{versionId}/validate`
+`POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/validation`
 
-Permission: `workflow.definition.update`.
+Permission: `WORKFLOW_READ`.
 
 Success:
 
 ``` json
 {
   "valid": false,
-  "errors": [
+  "issues": [
     {
-      "code": "APPROVAL_ASSIGNEE_MISSING",
-      "stepKey": "manager-approval",
-      "message": "Approval step must define a valid assignee strategy."
+      "code": "GRAPH_CYCLE",
+      "path": "transitions",
+      "message": "Workflow graphs must be acyclic."
     }
-  ],
-  "warnings": []
+  ]
 }
 ```
 
-Validation must be deterministic and performed by backend code.
-AI-generated content receives the same validation as manually authored
-content.
+Validation returns `200 OK` with `valid` and an `issues` array. Validation
+is deterministic and performed by backend code.
 
 ### 6.8 Publish workflow version
 
-`POST /workflows/{workflowId}/versions/{versionId}/publish`
+`POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/publish`
 
-Permission: `workflow.definition.publish`.
-
-Request:
-
-``` json
-{
-  "confirmation": true
-}
-```
+Permission: `WORKFLOW_PUBLISH`. No request body is required.
 
 Success: `200 OK`
 
@@ -557,11 +556,53 @@ Success: `200 OK`
 }
 ```
 
-Rules: - Re-run validation at publication time. - Record the publishing
-actor. - Publish and update the current published version pointer
-transactionally. - Published version contents become immutable. -
-Concurrent publication attempts must not produce inconsistent
-current-version state.
+Publication revalidates the definition, records the publishing actor, and
+updates the current published version pointer transactionally. Published
+version contents are immutable. Workflow/version row locks serialize
+publication; a competing publication that cannot proceed returns `409`.
+
+### 6.9 Version history and retirement
+
+`GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions` returns
+version summaries newest first (`WORKFLOW_READ`).
+`POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/retire`
+retires a published version and returns `200 OK` (`WORKFLOW_PUBLISH`).
+Version statuses are `DRAFT`, `PUBLISHED`, and `RETIRED`.
+
+### 6.10 Graph and transition rules
+
+Supported step types are `START`, `TASK`, `CONDITION`, `APPROVAL`, and
+`END`. A valid graph has exactly one `START`, at least one `END`, no
+incoming transition to `START`, no outgoing transition from `END`, and all
+steps reachable from `START`. Duplicate step keys, missing endpoints,
+self-loops, unreachable steps, and all cycles are rejected; workflow
+graphs are DAG-only. A `CONDITION` step requires at least one conditional
+outgoing transition.
+
+`START`, `TASK`, `CONDITION`, and `END` configurations must be empty.
+`APPROVAL` requires `assigneeStrategy: REQUESTER_MANAGER` and may include
+boolean `selfApprovalAllowed`. Other fields/configurations are rejected.
+
+A transition condition is either `null` (unconditional) or an object with
+`path` and `operator`; dot-separated property paths and operators
+`EQUALS`, `NOT_EQUALS`, `GREATER_THAN`, `GREATER_THAN_OR_EQUAL`,
+`LESS_THAN`, `LESS_THAN_OR_EQUAL`, `CONTAINS`, and `EXISTS` are supported.
+`EXISTS` takes only `path` and `operator`; other operators also require a
+string, number, or boolean `value`. Conditions do not execute code.
+Transition priorities must be unique per source step, and duplicate
+source/target/condition routes are rejected.
+
+Transitions are edited only in draft versions. Create with
+`POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/transitions`
+(`WORKFLOW_UPDATE`, `201 Created`); update with `PUT` on the same path
+plus `/{transitionId}` (`200 OK`); delete with `DELETE` on that item path
+(`204 No Content`). Requests use `sourceStepId`, `targetStepId`, optional
+`condition`, and `priority`; both step IDs must belong to the same
+workflow version. Invalid conditions/endpoints return `400`; duplicate
+routes and priority conflicts return `409`.
+
+The workflow definition/versioning APIs do not execute workflow instances;
+instance execution and AI/LLM behavior remain out of scope.
 
 ## 7. Workflow Instance Endpoints
 
@@ -869,10 +910,10 @@ validation. Do not vary it arbitrarily between controllers.
                                                                already used in
                                                                tenant
 
-  `WORKFLOW_VERSION_IMMUTABLE`                             409 Attempt to edit a
-                                                               published version
+  `VERSION_NOT_EDITABLE`                                    409 Only draft versions
+                                                               can be edited
 
-  `WORKFLOW_VALIDATION_FAILED`                             409 Version cannot be
+  `WORKFLOW_VALIDATION_FAILED`                             400 Version cannot be
                                                                published
 
   `WORKFLOW_NOT_PUBLISHED`                                 409 Attempt to start a
@@ -907,21 +948,13 @@ compatibility plan.
 
 ## 13. Concurrency and Idempotency
 
-### 13.1 Optimistic concurrency
+### 13.1 Workflow draft and publication concurrency
 
-Mutable workflow drafts should expose an ETag or version number.
-
-Example:
-
-``` http
-ETag: "draft-version-7"
-If-Match: "draft-version-7"
-```
-
-If the draft changed since the client loaded it, return
-`409 VERSION_CONFLICT` (or `412 PRECONDITION_FAILED` if using HTTP
-precondition semantics consistently). The client must reload and
-reconcile rather than overwrite another designer's changes.
+Draft endpoints do not currently expose `ETag`/`If-Match`; concurrent
+draft updates are serialized but remain last-write-wins. Publication and
+version-number allocation use workflow row locks and database uniqueness
+constraints to prevent conflicting published/current-version state.
+Adding stale-draft detection requires a separately versioned API change.
 
 ### 13.2 Idempotency
 
@@ -1030,17 +1063,12 @@ At minimum, verify:
 
 ## 18. Contract Readiness
 
-Before implementing controllers, review: - The selected browser
-authentication/token strategy. - Whether tenant selection uses
-`X-Tenant-Id` or active-tenant session context. - Whether workflow start
-returns `201` or `202`. - Approval assignment and manager-resolution
-rules. - Exact permission codes and role-to-permission mapping. -
-ETag/version conflict semantics. - Whether registration is
-invitation-only.
+Workflow definition, versioning, validation, transition, permission, and
+publication-concurrency behavior are implemented as described in section
+6. Workflow instance execution, approval assignment/manager resolution,
+and invitation policy remain separate decisions for their future
+milestones. The current session/CSRF authentication model is documented
+in section 3.
 
-**Recommended next action:** create the backend module skeleton and
-implement the first vertical slice in this order: authentication →
-tenant context → employee/manager lookup → workflow definition
-publication → leave-request execution → manager approval →
-audit/notification. Do not implement every endpoint before this
-end-to-end path works.
+**Next implementation scope:** workflow instance execution and its
+approval, audit, and notification integrations.

@@ -1,6 +1,6 @@
 # Implemented API Documentation
 
-This document describes only endpoints present in the backend. The existing `FlowForge_AI_API_Contract_v1.0.md` is preserved as a design artifact; planned contract endpoints are not evidence of implementation.
+This document describes only endpoints present in the backend. `FlowForge_AI_API_Contract_v1.0.md` contains the broader API contract, including implemented workflow endpoints and still-planned modules.
 
 JSON requests use `Content-Type: application/json`. All unsafe methods require CSRF; obtain a token from `GET /api/v1/auth/csrf` and send it using the returned header name. All tenant APIs require the authenticated session and take tenant IDs in the route; every service/repository operation scopes reads and authorization by that tenant.
 
@@ -56,4 +56,33 @@ Built-in tenant roles are `TENANT_ADMIN`, `WORKFLOW_ADMIN`, `MANAGER`, `EMPLOYEE
 
 Page size is bounded to 100. Employee search is bounded to 100 characters; supported sort fields are allowlisted. Manager links must be active, same-tenant, non-self, and acyclic.
 
-Errors use centralized JSON structures. Validation failures return 400 with `VALIDATION_ERROR` and field errors; disabled registration returns 403 `REGISTRATION_DISABLED`; duplicate registration conflicts use a generic 409; invalid login returns generic 401 `INVALID_CREDENTIALS`; missing authentication returns 401 `UNAUTHORIZED`; denied method authorization returns structured 403. Cross-tenant or inaccessible resources are generally hidden with 404. Workflow, approval, notification, audit, and document APIs are not implemented.
+## Workflow Definition APIs
+
+Base path: `/api/v1/tenants/{tenantId}/workflows`. All routes require an authenticated session, active tenant membership, the listed permission, and CSRF protection for state-changing requests.
+
+| Method and path | Permission | Behavior |
+|---|---|---|
+| `POST /api/v1/tenants/{tenantId}/workflows` | `WORKFLOW_CREATE` | Creates workflow metadata and initial empty draft version 1; trigger must be `MANUAL`; returns 201. |
+| `GET /api/v1/tenants/{tenantId}/workflows?search=&status=&page=0&size=20&sort=updatedAt&direction=desc` | `WORKFLOW_READ` | Tenant-scoped search/filter and pagination. Status: `DRAFT`, `PUBLISHED`, `ARCHIVED`; size 1–100; supported sorts: `name`, `status`, `createdAt`, `updatedAt`. |
+| `GET /api/v1/tenants/{tenantId}/workflows/{workflowId}` | `WORKFLOW_READ` | Returns workflow metadata and version summaries. |
+| `PUT /api/v1/tenants/{tenantId}/workflows/{workflowId}` | `WORKFLOW_UPDATE` | Updates workflow name and description. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/activate` | `WORKFLOW_UPDATE` | Activates a workflow only when it has a published version. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/archive` | `WORKFLOW_UPDATE` | Archives workflow metadata. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions` | `WORKFLOW_UPDATE` | Creates a draft, optionally copying `sourceVersionId`; returns 201. |
+| `GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions` | `WORKFLOW_READ` | Returns version history newest first. |
+| `GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}` | `WORKFLOW_READ` | Returns version metadata, input schema, steps, and transitions. |
+| `PUT /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/definition` | `WORKFLOW_UPDATE` | Replaces a draft version's trigger, input schema, metadata, steps, and transitions. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/validation` | `WORKFLOW_READ` | Returns `{valid, issues}` with deterministic graph/configuration validation results. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/publish` | `WORKFLOW_PUBLISH` | Validates and publishes atomically; published versions are immutable. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/retire` | `WORKFLOW_PUBLISH` | Retires a published version. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/transitions` | `WORKFLOW_UPDATE` | Creates a transition in a draft version; returns 201. |
+| `PUT /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/transitions/{transitionId}` | `WORKFLOW_UPDATE` | Updates a transition in a draft version. |
+| `DELETE /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/transitions/{transitionId}` | `WORKFLOW_UPDATE` | Deletes a transition in a draft version; returns 204. |
+
+Workflow versions have unique, lock-allocated numbers and statuses `DRAFT`, `PUBLISHED`, or `RETIRED`; workflow definitions use `DRAFT`, `PUBLISHED`, or `ARCHIVED`. Only `MANUAL` triggers are supported. The input schema must be a JSON object; deeper JSON Schema evaluation is not implemented.
+
+Graph validation requires exactly one `START`, at least one `END`, valid transition endpoints, all nodes reachable from `START`, and an acyclic graph. `START`, `TASK`, `CONDITION`, and `END` configurations must be empty. `APPROVAL` requires `assigneeStrategy: REQUESTER_MANAGER` and may include boolean `selfApprovalAllowed`. Conditions are declarative objects with a dotted `path`, supported comparison `operator`, and scalar `value` except for `EXISTS`; arbitrary code is never evaluated. Priorities must be unique per source, and duplicate routes are rejected. Only draft versions may change; workflow/version locks serialize version numbering and publication. Invalid graph publication returns 400; concurrency conflicts return 409. Cross-tenant or missing workflow resources are hidden with 404.
+
+Workflow instance execution, approvals, notifications, audit-event, and document APIs are not implemented.
+
+Errors use centralized JSON structures. Validation failures return 400 with `VALIDATION_ERROR` and field errors; disabled registration returns 403 `REGISTRATION_DISABLED`; duplicate registration conflicts use a generic 409; invalid login returns generic 401 `INVALID_CREDENTIALS`; missing authentication returns 401 `UNAUTHORIZED`; denied method authorization returns structured 403.
