@@ -1,0 +1,26 @@
+# AI Service Security Notes
+
+This document describes the current controls for the standalone AI service. It is an engineering note, not a formal security certification. Spring Boot remains responsible for end-user authentication, tenant isolation, RBAC, and authorization before any request reaches this service.
+
+## Request and credential controls
+
+- The ASGI request-body guard defaults to `MAX_REQUEST_BODY_BYTES=262144` (256 KiB, configurable up to 1 MiB). It rejects an oversized declared `Content-Length` before body parsing and counts streamed bytes when the header is missing or inaccurate. Health GET endpoints are not subject to the body cap.
+- Text-generation fields are separately capped at 20,000 characters for `prompt` and 4,000 for `system_prompt`; text output is capped at 2,048 tokens. Workflow generation caps its prompt at 20,000 characters, the optional Spring-authorized role code at 100 characters, Gemini output at 8,192 tokens, and the returned JSON candidate at 256 KiB.
+- Internal operations use a dedicated bearer `AI_SERVICE_SHARED_SECRET`. Missing or incorrect caller credentials return `401 UNAUTHORIZED` when the server secret is configured. If the server-side secret is absent, too short, or a placeholder, the operation returns `503 SERVICE_NOT_READY`; the response does not reveal the configuration detail.
+- Provider keys are read only from server-side environment configuration and are never accepted from a request body. Configured secrets use Pydantic `SecretStr`, and service credentials are compared through constant-time digest comparison.
+- Authorization headers, prompts, model output, and provider exception messages are not logged. Provider and unexpected application failures use sanitized error responses; correlation IDs support request tracing.
+- `POST /internal/v1/workflows/generate` returns only a schema-checked workflow definition candidate. It rejects duplicate JSON keys, unknown fields, unsupported node/configuration values, invalid role-code use, and oversized output. It does not receive tenant/session identifiers and cannot persist, publish, activate, archive, or execute a workflow; Spring Boot must independently validate and authorize all resulting data.
+
+## Provider and HTTP behavior
+
+- The official Google Gen AI Python SDK and Gemini Developer API are the default. `GEMINI_MODEL` is constrained to the currently verified free-tier models `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite`; `GEMINI_TIMEOUT_SECONDS` is configurable (default 30 seconds), passed to the SDK, and enforced around the async request. SDK retries are explicitly configured for one attempt; the service does not retry.
+- OpenAI remains optional and is loaded only when `AI_PROVIDER=openai` is explicitly selected. It is not a default or fallback provider; its `OPENAI_TIMEOUT_SECONDS` remains configurable and its SDK retries are disabled.
+- Provider rate limits map to `429 PROVIDER_RATE_LIMITED`; provider authentication, upstream, and invalid-response failures map to sanitized `502` responses; provider timeouts map to `504 PROVIDER_TIMEOUT`.
+- `413 REQUEST_TOO_LARGE` indicates that the full raw request body exceeded the configured byte cap. `503 SERVICE_NOT_READY` indicates service-side configuration/readiness, not an invalid caller credential; provider request failures map to `502`.
+- No automatic paid-model or paid-provider fallback exists, and the application adds no billing setup. To keep Gemini use on the free tier, configure an unbilled Google project and do not link a billing account. The application cannot inspect or enforce the billing state of the Google project behind an API key; deployment configuration must verify this externally. If free-tier access is unavailable, do not enable billing as a workaround.
+- Gemini free-tier RPM, TPM, and RPD quotas vary by project, model, and account and may change; verify the live project quota in [Google AI Studio](https://ai.google.dev/gemini-api/docs/rate-limits). Google's [pricing page](https://ai.google.dev/gemini-api/docs/pricing) marks free-tier inputs and outputs as used to improve products; its [Gemini API Terms](https://ai.google.dev/gemini-api/terms) state that human reviewers may process API inputs and outputs and warn against submitting sensitive, confidential, or personal information to unpaid services. Do not send real employee, customer, confidential, personal, or regulated data; use synthetic/non-sensitive data only.
+- There is no application-level concurrency cap, distributed rate limiter, quota accounting, or automatic retry. Use ingress limits and cost controls appropriate to the deployment; do not add unbounded retries.
+
+## Production limitations
+
+The shared bearer secret is only an initial service-to-service mechanism. It does not provide workload identity, per-caller permissions, audience restrictions, or overlapping rotation. Production deployments require TLS, private network controls, managed secret storage and rotation, rate/cost controls, and preferably workload identity or mutually authenticated service credentials. Spring Boot must remain the authorization boundary; the AI service has no direct database access or tenant authorization of its own.

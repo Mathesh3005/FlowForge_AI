@@ -1,0 +1,44 @@
+from fastapi import APIRouter, Depends
+
+from app.api.dependencies.auth import require_service_auth
+from app.api.dependencies.services import (
+    get_text_generation_service,
+    get_workflow_generation_service,
+)
+from app.schemas.text_generation import TextGenerationRequest, TextGenerationResponse
+from app.schemas.workflow_generation import (
+    WorkflowDefinitionCandidate,
+    WorkflowGenerationRequest,
+)
+from app.services.text_generation import TextGenerationService
+from app.services.workflow_generation import WorkflowGenerationService
+
+router = APIRouter(
+    prefix="/internal/v1",
+    tags=["internal"],
+    dependencies=[Depends(require_service_auth)],
+)
+
+
+@router.post("/text/generate", response_model=TextGenerationResponse)
+async def generate_text(
+    request: TextGenerationRequest,
+    service: TextGenerationService = Depends(get_text_generation_service),
+) -> TextGenerationResponse:
+    text = await service.generate_text(
+        prompt=request.prompt,
+        system_prompt=request.system_prompt,
+    )
+    return TextGenerationResponse(text=text, model=service.model)
+
+
+@router.post(
+    "/workflows/generate",
+    response_model=WorkflowDefinitionCandidate,
+    response_model_exclude_unset=True,
+)
+async def generate_workflow(
+    request: WorkflowGenerationRequest,
+    service: WorkflowGenerationService = Depends(get_workflow_generation_service),
+) -> WorkflowDefinitionCandidate:
+    return await service.generate(request)

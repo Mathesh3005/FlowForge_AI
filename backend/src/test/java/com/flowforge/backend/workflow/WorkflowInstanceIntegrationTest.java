@@ -425,26 +425,39 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
     }
 
     @Test
-    void failsConditionWithoutMatchOrDefaultRoute() throws Exception {
+    void rejectsConditionWithoutDefaultRouteBeforePublication() throws Exception {
         drainPendingWork();
         TestUser owner = createUser();
         UUID tenantId = createTenant(owner);
-        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId, noMatchWorkflowDefinition());
-        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
-                        .header("Idempotency-Key", "condition-no-match-" + UUID.randomUUID())
+        MvcResult created = mockMvc.perform(post(WORKFLOWS, tenantId).session(owner.session()).with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                        .content(objectMapper.writeValueAsString(Map.of("name", "Runtime workflow", "triggerType", "MANUAL"))))
                 .andExpect(status().isCreated()).andReturn();
-        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+        UUID workflowId = UUID.fromString(objectMapper.readTree(created.getResponse().getContentAsString())
                 .path("id").asString());
+        MvcResult versions = mockMvc.perform(get(WORKFLOWS + "/{workflowId}/versions", tenantId, workflowId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andReturn();
+        UUID versionId = UUID.fromString(objectMapper.readTree(versions.getResponse().getContentAsString())
+                .get(0).path("id").asString());
+        updateDefinition(owner, tenantId, workflowId, versionId, noMatchWorkflowDefinition());
 
-        for (int i = 0; i < 3; i++) assertTrue(executionDispatcher.dispatchOne());
-        mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
+        MvcResult validation = mockMvc.perform(post(WORKFLOWS + "/{workflowId}/versions/{versionId}/validation",
+                        tenantId, workflowId, versionId).session(owner.session()).with(csrf()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("FAILED"));
-        var executions = stepExecutionRepository.findByTenantIdAndWorkflowInstanceIdOrderByCreatedAtAsc(
-                tenantId, instanceId);
-        assertEquals("NO_MATCHING_TRANSITION", executions.getLast().getErrorCode());
+                .andExpect(jsonPath("$.valid").value(false)).andReturn();
+        boolean hasMissingDefaultIssue = false;
+        for (var issue : objectMapper.readTree(validation.getResponse().getContentAsString()).path("issues")) {
+            if ("CONDITION_DEFAULT_REQUIRED".equals(issue.path("code").asText())) {
+                hasMissingDefaultIssue = true;
+                break;
+            }
+        }
+        assertTrue(hasMissingDefaultIssue);
+        mockMvc.perform(post(WORKFLOWS + "/{workflowId}/versions/{versionId}/publish", tenantId, workflowId, versionId)
+                        .session(owner.session()).with(csrf()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("WORKFLOW_VALIDATION_FAILED"));
     }
 
     @Test

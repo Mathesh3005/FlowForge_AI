@@ -155,6 +155,11 @@ const publishedVersion: WorkflowVersionDetail = {
   publishedAt: "2025-01-05T10:00:00Z",
 };
 
+const aiGeneratedDraft: WorkflowVersionDetail = {
+  ...draftVersion,
+  id: "version-ai-generated",
+};
+
 function page<T>(
   content: T[],
   totalElements: number,
@@ -170,13 +175,16 @@ function page<T>(
   };
 }
 
-function membership(permissions = fullPermissions): MembershipSummary {
+function membership(
+  permissions = fullPermissions,
+  roles: string[] = [],
+): MembershipSummary {
   return {
     tenantId,
     tenantName: "Northwind",
     membershipId: "membership-1",
     status: "ACTIVE",
-    roles: [],
+    roles,
     permissions,
   };
 }
@@ -252,6 +260,18 @@ function defaultBackend({ method, path, params, body }: MockRequest): MockRespon
   }
   if (method === "GET" && path.endsWith(`/workflows/${workflowId}`)) {
     return { status: 200, data: workflowDetail };
+  }
+  if (
+    method === "POST" &&
+    path.endsWith(`/workflows/${workflowId}/ai-drafts`)
+  ) {
+    return { status: 201, data: aiGeneratedDraft };
+  }
+  if (
+    method === "GET" &&
+    path.endsWith(`/workflows/${workflowId}/versions/${aiGeneratedDraft.id}`)
+  ) {
+    return { status: 200, data: aiGeneratedDraft };
   }
   if (method === "GET" && path.endsWith(`/workflows/${workflowId}/versions/${draftVersionId}`)) {
     return { status: 200, data: draftVersion };
@@ -362,6 +382,7 @@ const testAdapter: AxiosAdapter = async (config) => {
 function renderWorkflows(
   initialEntry = `/workflows?tenantId=${tenantId}`,
   permissions = fullPermissions,
+  roles: string[] = [],
 ) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -370,7 +391,7 @@ function renderWorkflows(
     id: "user-1",
     displayName: "Taylor",
     email: "taylor@example.test",
-    memberships: [membership(permissions)],
+    memberships: [membership(permissions, roles)],
   };
   function CurrentLocation() {
     const location = useLocation();
@@ -996,5 +1017,98 @@ describe("workflow management", () => {
         "The workflow service is temporarily unavailable. Try again shortly.",
       ),
     ).toBeVisible();
+  });
+
+  it("generates a draft with an available role and opens it in the designer", async () => {
+    const user = userEvent.setup();
+    const prompt = "Review expense submissions and set a decision status.";
+    renderWorkflows(
+      `/workflows/${workflowId}?tenantId=${tenantId}`,
+      fullPermissions,
+      ["APPROVER", "FINANCE_REVIEWER"],
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Generate draft with AI" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Generate workflow draft",
+    });
+    expect(
+      within(dialog).getByText(/sent to the configured Gemini provider/i),
+    ).toBeVisible();
+    const roleSelector = within(dialog).getByLabelText(
+      "Approval role (optional)",
+    );
+    expect(roleSelector).toHaveTextContent("APPROVER");
+    expect(roleSelector).toHaveTextContent("FINANCE_REVIEWER");
+    await user.selectOptions(roleSelector, "APPROVER");
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "Describe the workflow" }),
+      prompt,
+    );
+
+    responseDelay = 100;
+    await user.click(
+      within(dialog).getByRole("button", { name: "Generate draft" }),
+    );
+    expect(
+      within(dialog).getByRole("button", { name: "Generating draft…" }),
+    ).toBeDisabled();
+
+    await waitFor(() => {
+      const request = requests.find(
+        ({ method, path }) =>
+          method === "POST" &&
+          path.endsWith(`/workflows/${workflowId}/ai-drafts`),
+      );
+      expect(request?.body).toEqual({
+        prompt,
+        approvalRoleCode: "APPROVER",
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("current-location")).toHaveTextContent(
+        `/workflows/${workflowId}/versions/${aiGeneratedDraft.id}/designer?tenantId=${tenantId}`,
+      ),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Save draft" }),
+    ).toBeVisible();
+  });
+
+  it("shows a safe generation error and stays on the workflow page", async () => {
+    const user = userEvent.setup();
+    backend = (request) => {
+      if (
+        request.method === "POST" &&
+        request.path.endsWith(`/workflows/${workflowId}/ai-drafts`)
+      ) {
+        return apiError(502, "Sensitive provider response details");
+      }
+      return defaultBackend(request);
+    };
+    renderWorkflows(`/workflows/${workflowId}?tenantId=${tenantId}`);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Generate draft with AI" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Generate workflow draft",
+    });
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "Describe the workflow" }),
+      "Set the request status to received.",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Generate draft" }),
+    );
+
+    const error = await within(dialog).findByRole("alert");
+    expect(error).toBeVisible();
+    expect(error).not.toHaveTextContent("Sensitive provider response details");
+    expect(screen.getByTestId("current-location")).toHaveTextContent(
+      `/workflows/${workflowId}?tenantId=${tenantId}`,
+    );
   });
 });

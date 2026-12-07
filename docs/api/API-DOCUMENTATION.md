@@ -72,6 +72,7 @@ Base path: `/api/v1/tenants/{tenantId}/workflows`. All routes require an authent
 | `GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions` | `WORKFLOW_READ` | Returns version history newest first. |
 | `GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}` | `WORKFLOW_READ` | Returns version metadata, input schema, steps, and transitions. |
 | `PUT /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/definition` | `WORKFLOW_UPDATE` | Replaces a draft version's trigger, input schema, metadata, steps, and transitions. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/ai-drafts` | `WORKFLOW_UPDATE` | Calls the configured internal AI service, validates the candidate, creates a new draft version without overwriting existing versions, and returns `WorkflowVersionResponse` with 201. |
 | `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/validation` | `WORKFLOW_READ` | Returns `{valid, issues}` with deterministic graph/configuration validation results. |
 | `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/publish` | `WORKFLOW_PUBLISH` | Validates and publishes atomically; published versions are immutable. |
 | `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/retire` | `WORKFLOW_PUBLISH` | Retires a published version. |
@@ -82,6 +83,24 @@ Base path: `/api/v1/tenants/{tenantId}/workflows`. All routes require an authent
 Workflow versions have unique, lock-allocated numbers and statuses `DRAFT`, `PUBLISHED`, or `RETIRED`; workflow definitions use `DRAFT`, `PUBLISHED`, or `ARCHIVED`. Only `MANUAL` triggers are supported. The input schema must be a JSON object; deeper JSON Schema evaluation is not implemented.
 
 Graph validation requires exactly one `START`, at least one `END`, valid transition endpoints, all nodes reachable from `START`, and an acyclic graph. `START`, `CONDITION`, and `END` configurations must be empty. The current `TASK` handler is `SET_CONTEXT_VALUE` (`key`, scalar-or-null `value`); task handlers are selected from the server registry and do not evaluate user code. `APPROVAL` supports `assigneeStrategy: REQUESTER_MANAGER` or `ROLE`, with optional boolean `selfApprovalAllowed` (default false). Conditions are declarative objects with a dotted `path`, supported comparison `operator`, and scalar `value` except for `EXISTS`; arbitrary code is never evaluated. Priorities must be unique per source, and duplicate routes are rejected. Only draft versions may change; workflow/version locks serialize version numbering and publication. Invalid graph publication returns 400; concurrency conflicts return 409. Cross-tenant or missing workflow resources are hidden with 404.
+
+### AI-generated draft endpoint
+
+`POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/ai-drafts` uses the normal authenticated session and CSRF protections and requires `WORKFLOW_UPDATE`. The request body accepts a nonblank prompt (maximum 20,000 characters) and an optional tenant role code; unknown role codes are rejected before contacting the AI service. A successful response is the persisted `WorkflowVersionResponse` for a new `DRAFT` version, and the previous draft or published version is not overwritten. Generation never publishes, activates, archives, or executes a workflow.
+
+Spring Boot sends the prompt and optional pre-authorized role code to `POST /internal/v1/workflows/generate` on FastAPI using `Authorization: Bearer <AI_SERVICE_SHARED_SECRET>` and `X-Correlation-ID`. Browser cookies, user session credentials, tenant IDs, workflow IDs, and database access are not sent to FastAPI. The Spring integration is configured with `AI_SERVICE_BASE_URL`, `AI_SERVICE_SHARED_SECRET`, `AI_SERVICE_CONNECT_TIMEOUT_MS` (default 2,000), `AI_SERVICE_READ_TIMEOUT_MS` (default 40,000), and `AI_SERVICE_MAX_RESPONSE_BYTES` (default 262,144); the service secret must be at least 32 characters and must not be a placeholder. Automatic retries are disabled. The provider call is outside a database transaction; Spring rechecks tenant authorization and workflow eligibility, then atomically creates the new version and saves its definition.
+
+Spring strictly parses one bounded JSON definition, rejects duplicate keys, unknown fields, and trailing data, binds the existing definition DTO, and validates schema/configuration, role-code equality, transition graph, reachability, and termination before persistence. Only `MANUAL`, empty `definitionMetadata`, supported shallow input schema, supported node types, and scalar context-setting tasks are allowed. Role-based approvals can use only the role code Spring authorized for this request. Invalid output errors contain sanitized issue codes and paths, not model output or prompt text.
+
+| Status | Meaning |
+|---:|---|
+| `401` / `403` | Existing session authentication or `WORKFLOW_UPDATE` authorization failure. |
+| `404` | Workflow/tenant resource is missing or hidden across tenants; requested role code is not available in the tenant. |
+| `409` | Workflow eligibility or version state changed before commit. |
+| `429` | Configured Gemini provider rate limit or quota; no retry is attempted. |
+| `502` | AI service/provider failure, malformed or unsupported candidate, or oversized response; details are sanitized. |
+| `503` | Internal AI service configuration/authentication is unavailable. |
+| `504` | Internal AI service request timed out. |
 
 ## Workflow Runtime APIs
 

@@ -86,6 +86,64 @@ public class WorkflowVersionService {
     }
 
     @Transactional(readOnly = true)
+    public void checkGenerationEligibility(UUID actorUserId, UUID tenantId, UUID workflowId) {
+        requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
+        WorkflowDefinition definition = workflowRepository.findByTenantIdAndId(tenantId, workflowId)
+                .orElseThrow(WorkflowVersionService::notFound);
+        requireNotArchived(definition);
+    }
+
+    @Transactional
+    public WorkflowVersionResponse createGeneratedDraft(UUID actorUserId, UUID tenantId, UUID workflowId,
+                                                         WorkflowDefinitionUpdateRequest request) {
+        TenantMembership actor = requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
+        WorkflowDefinition definition = lockDefinition(tenantId, workflowId);
+        requireNotArchived(definition);
+
+        String triggerType = normalizeTriggerType(request.triggerType());
+        validateInputSchema(request.inputSchema());
+        if (request.definitionMetadata() == null || !request.definitionMetadata().isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "UNSUPPORTED_DEFINITION_METADATA",
+                    "Generated workflow metadata must be empty.");
+        }
+        validateStepKeys(request.steps());
+        validateTransitionReferences(request.steps(), request.transitions());
+        WorkflowValidationResponse validation = graphValidator.validate(request.steps(), request.transitions());
+        if (!validation.valid()) {
+            List<com.flowforge.backend.common.exception.ApiErrorResponse.FieldError> fieldErrors =
+                    validation.issues().stream().map(issue ->
+                            new com.flowforge.backend.common.exception.ApiErrorResponse.FieldError(
+                                    issue.path().startsWith("steps.") ? "steps" : issue.path(),
+                                    issue.code(), "Generated workflow is invalid.")).toList();
+            throw new ApiException(HttpStatus.BAD_GATEWAY, "AI_GENERATION_INVALID_OUTPUT",
+                    "The generated workflow did not pass validation.", fieldErrors);
+        }
+
+        int nextVersion = versionRepository
+                .findFirstByTenantIdAndWorkflowDefinitionIdOrderByVersionNumberDesc(tenantId, workflowId)
+                .map(version -> version.getVersionNumber() + 1).orElse(1);
+        WorkflowVersion version = versionRepository.saveAndFlush(new WorkflowVersion(tenantId, workflowId,
+                nextVersion, actor.getId(), triggerType, request.inputSchema(), request.definitionMetadata()));
+        try {
+            List<WorkflowStep> steps = request.steps().stream().map(step -> new WorkflowStep(tenantId, version.getId(),
+                    step.stepKey(), step.name().trim(), step.type(), step.configuration(), step.positionX(),
+                    step.positionY())).toList();
+            stepRepository.saveAllAndFlush(steps);
+            Map<String, UUID> stepIds = new HashMap<>();
+            steps.forEach(step -> stepIds.put(step.getStepKey(), step.getId()));
+            List<WorkflowTransition> transitions = request.transitions().stream().map(transition ->
+                    new WorkflowTransition(tenantId, version.getId(), stepIds.get(transition.sourceStepKey()),
+                            stepIds.get(transition.targetStepKey()), transition.condition(), transition.priority()))
+                    .toList();
+            transitionRepository.saveAllAndFlush(transitions);
+            return toResponse(versionRepository.saveAndFlush(version), tenantId);
+        } catch (DataIntegrityViolationException exception) {
+            throw new ApiException(HttpStatus.CONFLICT, "WORKFLOW_DEFINITION_CONFLICT",
+                    "The generated workflow definition contains conflicting graph records.", exception);
+        }
+    }
+
+    @Transactional(readOnly = true)
     public List<WorkflowVersionSummaryResponse> history(UUID actorUserId, UUID tenantId, UUID workflowId) {
         requirePermission(actorUserId, tenantId, "WORKFLOW_READ");
         workflowRepository.findByTenantIdAndId(tenantId, workflowId).orElseThrow(WorkflowVersionService::notFound);

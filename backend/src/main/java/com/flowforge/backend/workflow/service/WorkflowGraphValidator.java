@@ -126,6 +126,11 @@ public class WorkflowGraphValidator {
                 issues.add(issue("END_HAS_OUTGOING", "steps." + step.stepKey(),
                         "The END step cannot have outgoing transitions."));
             }
+            if ((step.type() == WorkflowStepType.START || step.type() == WorkflowStepType.TASK)
+                    && outgoing.isEmpty()) {
+                issues.add(issue("NO_OUTGOING_TRANSITIONS", "steps." + step.stepKey(),
+                        "Every non-END step must have an outgoing transition."));
+            }
             if (step.type() != WorkflowStepType.CONDITION && step.type() != WorkflowStepType.END
                     && outgoing.size() > 1) {
                 issues.add(issue("MULTIPLE_OUTGOING_TRANSITIONS", "steps." + step.stepKey(),
@@ -134,6 +139,10 @@ public class WorkflowGraphValidator {
             if (step.type() == WorkflowStepType.CONDITION && conditionalOutgoing.getOrDefault(step.stepKey(), 0) == 0) {
                 issues.add(issue("CONDITION_WITHOUT_ROUTE", "steps." + step.stepKey(),
                         "A CONDITION step requires at least one conditional outgoing transition."));
+            }
+            if (step.type() == WorkflowStepType.CONDITION && defaultOutgoing.getOrDefault(step.stepKey(), 0) == 0) {
+                issues.add(issue("CONDITION_DEFAULT_REQUIRED", "steps." + step.stepKey(),
+                        "A CONDITION step requires one unconditional default transition."));
             }
             if (step.type() == WorkflowStepType.CONDITION && defaultOutgoing.getOrDefault(step.stepKey(), 0) > 1) {
                 issues.add(issue("MULTIPLE_DEFAULT_TRANSITIONS", "steps." + step.stepKey(),

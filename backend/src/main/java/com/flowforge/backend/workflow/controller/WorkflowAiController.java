@@ -1,0 +1,41 @@
+package com.flowforge.backend.workflow.controller;
+
+import com.flowforge.backend.identity.service.IdentityPrincipal;
+import com.flowforge.backend.workflow.dto.WorkflowAiGenerationRequest;
+import com.flowforge.backend.workflow.dto.WorkflowVersionResponse;
+import com.flowforge.backend.workflow.service.WorkflowAiGenerationService;
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/v1/tenants/{tenantId}/workflows")
+public class WorkflowAiController {
+
+    private final WorkflowAiGenerationService generationService;
+
+    public WorkflowAiController(WorkflowAiGenerationService generationService) {
+        this.generationService = generationService;
+    }
+
+    @PostMapping("/{workflowId}/ai-drafts")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("@tenantAuthorization.hasPermission(#p0, authentication, 'WORKFLOW_UPDATE')")
+    public WorkflowVersionResponse generateDraft(@PathVariable UUID tenantId, @PathVariable UUID workflowId,
+                                                 @Valid @RequestBody WorkflowAiGenerationRequest request,
+                                                 @AuthenticationPrincipal IdentityPrincipal principal,
+                                                 @RequestHeader(value = "X-Correlation-ID", required = false)
+                                                 String correlationId) {
+        return generationService.generate(principal.getUserId(), tenantId, workflowId, request, correlationId);
+    }
+}

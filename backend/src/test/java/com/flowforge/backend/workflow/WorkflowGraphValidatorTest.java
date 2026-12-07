@@ -24,10 +24,12 @@ class WorkflowGraphValidatorTest {
                 List.of(step("start", WorkflowStepType.START, Map.of()),
                         step("condition", WorkflowStepType.CONDITION, Map.of()),
                         step("approved", WorkflowStepType.END, Map.of()),
-                        step("rejected", WorkflowStepType.END, Map.of())),
+                        step("rejected", WorkflowStepType.END, Map.of()),
+                        step("fallback", WorkflowStepType.END, Map.of())),
                 List.of(transition("start", "condition", null, 0),
                         transition("condition", "approved", condition("EQUALS", true), 0),
-                        transition("condition", "rejected", condition("EQUALS", false), 1)));
+                        transition("condition", "rejected", condition("EQUALS", false), 1),
+                        transition("condition", "fallback", null, 2)));
 
         assertTrue(result.valid(), () -> result.issues().toString());
     }
@@ -101,6 +103,24 @@ class WorkflowGraphValidatorTest {
                 List.of(transition("start", "task", null, 0), transition("task", "end", null, 0),
                         transition("task", "fallback", null, 1)));
         assertHasIssues(invalid, "MULTIPLE_OUTGOING_TRANSITIONS");
+    }
+
+    @Test
+    void requiresNonEndRoutesAndAConditionDefaultRoute() {
+        WorkflowValidationResponse missingTaskRoute = validator.validate(
+                List.of(step("start", WorkflowStepType.START, Map.of()),
+                        step("task", WorkflowStepType.TASK, Map.of("key", "flag", "value", true)),
+                        step("end", WorkflowStepType.END, Map.of())),
+                List.of(transition("start", "task", null, 0)));
+        assertHasIssues(missingTaskRoute, "NO_OUTGOING_TRANSITIONS");
+
+        WorkflowValidationResponse missingConditionDefault = validator.validate(
+                List.of(step("start", WorkflowStepType.START, Map.of()),
+                        step("condition", WorkflowStepType.CONDITION, Map.of()),
+                        step("end", WorkflowStepType.END, Map.of())),
+                List.of(transition("start", "condition", null, 0),
+                        transition("condition", "end", condition("EQUALS", true), 0)));
+        assertHasIssues(missingConditionDefault, "CONDITION_DEFAULT_REQUIRED");
     }
 
     private static void assertHasIssues(WorkflowValidationResponse result, String... codes) {

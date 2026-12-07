@@ -27,7 +27,8 @@ public class ApiExceptionHandler {
             ApiException exception,
             HttpServletRequest request
     ) {
-        return response(request, exception.getStatus(), exception.getCode(), exception.getMessage(), List.of());
+        return response(request, exception.getStatus(), exception.getCode(), exception.getMessage(),
+                exception.getFieldErrors());
     }
 
     @ExceptionHandler(IdentityException.class)

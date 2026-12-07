@@ -8,6 +8,7 @@ import {
 } from "react-router-dom";
 import { useAuth } from "../app/auth-context";
 import { WorkflowDefinitionEditorDialog } from "../components/workflows/WorkflowDefinitionEditorDialog";
+import { WorkflowAiGenerationDialog } from "../components/workflows/WorkflowAiGenerationDialog";
 import { WorkflowMetadataDialog } from "../components/workflows/WorkflowMetadataDialog";
 import {
   Badge,
@@ -22,6 +23,7 @@ import {
 import {
   activateWorkflow,
   createWorkflowVersion,
+  generateWorkflowDraft,
   getWorkflow,
   getWorkflowVersion,
   publishWorkflowVersion,
@@ -31,6 +33,7 @@ import {
   validateWorkflowVersion,
   workflowQueryKeys,
   type WorkflowMetadataRequest,
+  type WorkflowAiGenerationRequest,
   type WorkflowStatus,
   type WorkflowVersionSummary,
 } from "../lib/workflow-api";
@@ -128,6 +131,7 @@ export function WorkflowDetailsPage() {
   );
   const [metadataDialogOpen, setMetadataDialogOpen] = useState(false);
   const [definitionEditorOpen, setDefinitionEditorOpen] = useState(false);
+  const [aiGenerationDialogOpen, setAiGenerationDialogOpen] = useState(false);
   const [confirmationAction, setConfirmationAction] =
     useState<ConfirmationAction | null>(null);
   const [validationResult, setValidationResult] = useState<{
@@ -248,6 +252,29 @@ export function WorkflowDetailsPage() {
       await invalidateWorkflow(
         variables.targetTenantId,
         variables.targetWorkflowId,
+      );
+    },
+  });
+
+  const generateDraftMutation = useMutation({
+    mutationFn: ({
+      targetTenantId,
+      targetWorkflowId,
+      request,
+    }: {
+      targetTenantId: string;
+      targetWorkflowId: string;
+      request: WorkflowAiGenerationRequest;
+    }) => generateWorkflowDraft(targetTenantId, targetWorkflowId, request),
+    onSuccess: async (created, variables) => {
+      await invalidateWorkflow(
+        variables.targetTenantId,
+        variables.targetWorkflowId,
+      );
+      setAiGenerationDialogOpen(false);
+      const query = new URLSearchParams({ tenantId: variables.targetTenantId });
+      navigate(
+        `/workflows/${encodeURIComponent(created.workflowId)}/versions/${encodeURIComponent(created.id)}/designer?${query.toString()}`,
       );
     },
   });
@@ -575,6 +602,12 @@ export function WorkflowDetailsPage() {
                 {canUpdate && workflow.status !== "ARCHIVED" && (
                   <>
                     <Button
+                      onClick={() => setAiGenerationDialogOpen(true)}
+                      variant="secondary"
+                    >
+                      Generate draft with AI
+                    </Button>
+                    <Button
                       onClick={() => setMetadataDialogOpen(true)}
                       variant="secondary"
                     >
@@ -891,6 +924,31 @@ export function WorkflowDetailsPage() {
           open={metadataDialogOpen}
         />
       )}
+      <WorkflowAiGenerationDialog
+        error={
+          generateDraftMutation.isError
+            ? getWorkflowErrorMessage(
+                generateDraftMutation.error,
+                "AI draft generation failed. Please try again.",
+              )
+            : undefined
+        }
+        isSubmitting={generateDraftMutation.isPending}
+        onClose={() => {
+          setAiGenerationDialogOpen(false);
+          generateDraftMutation.reset();
+        }}
+        onSubmit={async (request) => {
+          if (!tenantId || !workflow) return;
+          await generateDraftMutation.mutateAsync({
+            targetTenantId: tenantId,
+            targetWorkflowId: workflow.id,
+            request,
+          });
+        }}
+        open={aiGenerationDialogOpen}
+        roleCodes={selectedMembership?.roles ?? []}
+      />
       {versionQuery.data && (
         <WorkflowDefinitionEditorDialog
           isSubmitting={updateDefinitionMutation.isPending}

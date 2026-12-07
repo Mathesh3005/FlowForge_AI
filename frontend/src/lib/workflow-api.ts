@@ -124,6 +124,15 @@ export interface WorkflowDefinitionUpdateRequest {
   transitions: WorkflowTransitionDefinition[];
 }
 
+export interface WorkflowAiGenerationRequest {
+  prompt: string;
+  approvalRoleCode?: string;
+}
+
+export type WorkflowAiGenerationResponse = WorkflowVersionDetail;
+
+export const WORKFLOW_AI_PROMPT_MAX_LENGTH = 20_000;
+
 export interface WorkflowValidationIssue {
   code: string;
   path: string;
@@ -215,6 +224,18 @@ export async function createWorkflowVersion(
   const response = await apiClient.post<WorkflowVersionDetail>(
     `${workflowPath(tenantId, workflowId)}/versions`,
     sourceVersionId ? { sourceVersionId } : {},
+  );
+  return response.data;
+}
+
+export async function generateWorkflowDraft(
+  tenantId: string,
+  workflowId: string,
+  request: WorkflowAiGenerationRequest,
+): Promise<WorkflowAiGenerationResponse> {
+  const response = await apiClient.post<WorkflowAiGenerationResponse>(
+    `${workflowPath(tenantId, workflowId)}/ai-drafts`,
+    request,
   );
   return response.data;
 }
