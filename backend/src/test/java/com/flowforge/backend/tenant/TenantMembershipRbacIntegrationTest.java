@@ -121,6 +121,8 @@ class TenantMembershipRbacIntegrationTest extends AuthenticatedApiIntegrationTes
 
         mockMvc.perform(get("/api/v1/tenants/{tenantId}/employees", tenantId).session(member.session()))
                 .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/roles", tenantId).session(member.session()))
+                .andExpect(status().isForbidden());
         MvcResult roleResult = mockMvc.perform(post("/api/v1/tenants/{tenantId}/roles", tenantId)
                         .session(administrator.session()).with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -154,6 +156,14 @@ class TenantMembershipRbacIntegrationTest extends AuthenticatedApiIntegrationTes
                 .andExpect(status().isCreated());
         mockMvc.perform(get("/api/v1/tenants/{tenantId}/employees", tenantId).session(member.session()))
                 .andExpect(status().isOk());
+        MvcResult tenantRoles = mockMvc.perform(get("/api/v1/tenants/{tenantId}/roles", tenantId)
+                        .session(administrator.session()))
+                .andExpect(status().isOk())
+                .andReturn();
+        org.junit.jupiter.api.Assertions.assertTrue(objectMapper.readTree(
+                        tenantRoles.getResponse().getContentAsString()).toString().contains("REPORT_VIEWER"));
+        org.junit.jupiter.api.Assertions.assertTrue(objectMapper.readTree(
+                        tenantRoles.getResponse().getContentAsString()).toString().contains(tenantId.toString()));
         mockMvc.perform(delete("/api/v1/tenants/{tenantId}/memberships/{membershipId}/roles/{roleId}",
                         tenantId, membershipId, roleId)
                         .session(administrator.session()).with(csrf()))
@@ -175,6 +185,10 @@ class TenantMembershipRbacIntegrationTest extends AuthenticatedApiIntegrationTes
                         .session(secondAdministrator.session()))
                 .andExpect(status().isOk())
                 .andReturn();
+        org.junit.jupiter.api.Assertions.assertTrue(objectMapper.readTree(
+                        foreignRoles.getResponse().getContentAsString()).toString().contains(secondTenantId.toString()));
+        org.junit.jupiter.api.Assertions.assertFalse(objectMapper.readTree(
+                        foreignRoles.getResponse().getContentAsString()).toString().contains("REPORT_VIEWER"));
         UUID foreignRoleId = UUID.fromString(objectMapper.readTree(foreignRoles.getResponse().getContentAsString())
                 .get(0).path("id").asString());
         mockMvc.perform(post("/api/v1/tenants/{tenantId}/memberships/{membershipId}/roles", tenantId, membershipId)

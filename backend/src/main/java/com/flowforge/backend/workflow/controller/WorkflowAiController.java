@@ -1,10 +1,13 @@
 package com.flowforge.backend.workflow.controller;
 
+import com.flowforge.backend.common.exception.ApiErrors;
 import com.flowforge.backend.identity.service.IdentityPrincipal;
 import com.flowforge.backend.workflow.dto.WorkflowAiGenerationRequest;
 import com.flowforge.backend.workflow.dto.WorkflowVersionResponse;
 import com.flowforge.backend.workflow.service.WorkflowAiGenerationService;
 import jakarta.validation.Valid;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -33,9 +36,14 @@ public class WorkflowAiController {
     @PreAuthorize("@tenantAuthorization.hasPermission(#p0, authentication, 'WORKFLOW_UPDATE')")
     public WorkflowVersionResponse generateDraft(@PathVariable UUID tenantId, @PathVariable UUID workflowId,
                                                  @Valid @RequestBody WorkflowAiGenerationRequest request,
-                                                 @AuthenticationPrincipal IdentityPrincipal principal,
-                                                 @RequestHeader(value = "X-Correlation-ID", required = false)
-                                                 String correlationId) {
-        return generationService.generate(principal.getUserId(), tenantId, workflowId, request, correlationId);
+                                                  @AuthenticationPrincipal IdentityPrincipal principal,
+                                                  @RequestHeader(value = "X-Correlation-ID", required = false)
+                                                  String correlationId, HttpServletRequest servletRequest,
+                                                  HttpServletResponse servletResponse) {
+        String normalizedCorrelationId = WorkflowAiGenerationService.normalizeCorrelationId(correlationId);
+        servletRequest.setAttribute(ApiErrors.CORRELATION_ID_ATTRIBUTE, normalizedCorrelationId);
+        servletResponse.setHeader("X-Correlation-ID", normalizedCorrelationId);
+        return generationService.generate(principal.getUserId(), tenantId, workflowId, request,
+                normalizedCorrelationId);
     }
 }

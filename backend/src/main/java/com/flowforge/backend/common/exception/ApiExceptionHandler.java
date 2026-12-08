@@ -1,6 +1,7 @@
 package com.flowforge.backend.common.exception;
 
 import com.flowforge.backend.identity.exception.IdentityException;
+import com.flowforge.backend.workflow.config.WorkflowAiRequestBodySizeLimitFilter.RequestBodyTooLargeException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -68,6 +69,10 @@ public class ApiExceptionHandler {
             HttpMessageNotReadableException exception,
             HttpServletRequest request
     ) {
+        if (hasCause(exception, RequestBodyTooLargeException.class)) {
+            return response(request, HttpStatus.PAYLOAD_TOO_LARGE, "REQUEST_TOO_LARGE",
+                    "The request body exceeds the allowed size.", List.of());
+        }
         return response(
                 request,
                 HttpStatus.BAD_REQUEST,
@@ -75,6 +80,15 @@ public class ApiExceptionHandler {
                 "The request body is invalid.",
                 List.of()
         );
+    }
+
+    private static boolean hasCause(Throwable throwable, Class<? extends Throwable> expectedType) {
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+            if (expectedType.isInstance(cause)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
@@ -150,13 +164,14 @@ public class ApiExceptionHandler {
             String detail,
             List<ApiErrorResponse.FieldError> fieldErrors
     ) {
-        return ResponseEntity.status(status).body(ApiErrors.create(
+        ApiErrorResponse error = ApiErrors.create(
                 request,
                 status.value(),
                 code,
                 detail,
                 fieldErrors
-        ));
+        );
+        return ResponseEntity.status(status).header("X-Correlation-ID", error.correlationId()).body(error);
     }
 
     private String validationCode(String constraint) {

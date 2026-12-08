@@ -55,7 +55,7 @@ public class WorkflowExecutionRecoveryService {
                             execution.getTenantId(), execution.getId(), execution.getAttemptCount())
                     .orElse(null);
             if (attempt == null) continue;
-            attempt.timeOut(now);
+            attempt.timeOut(execution.getAttemptCount() < retryPolicy.maxAttempts(), now);
             if (execution.getAttemptCount() >= retryPolicy.maxAttempts()) {
                 execution.failExpiredLease(now);
                 instance.fail(now);

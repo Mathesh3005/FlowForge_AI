@@ -19,6 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WorkflowAiServiceClientTest {
 
+    private static final String CORRELATION_ID = "6b53d278-1ac1-4f4d-b132-0582fccd8cd9";
+
     private final AtomicInteger requestCount = new AtomicInteger();
     private HttpServer server;
     private int responseStatus = 200;
@@ -63,11 +65,11 @@ class WorkflowAiServiceClientTest {
     void forwardsOnlyAuthorizedGenerationDataAndCorrelation() {
         WorkflowAiServiceClient client = client(properties());
 
-        assertEquals("{}", client.generate("synthetic prompt", "MANAGER", "corr-123"));
+        assertEquals("{}", client.generate("synthetic prompt", "MANAGER", CORRELATION_ID));
 
         assertEquals(1, requestCount.get());
         assertEquals("Bearer " + "s".repeat(32), authorizationHeader);
-        assertEquals("corr-123", correlationHeader);
+        assertEquals(CORRELATION_ID, correlationHeader);
         assertTrue(requestBody.contains("\"prompt\":\"synthetic prompt\""));
         assertTrue(requestBody.contains("\"approvalRoleCode\":\"MANAGER\""));
         assertFalse(requestBody.contains("tenantId"));
@@ -80,7 +82,7 @@ class WorkflowAiServiceClientTest {
         responseBody = "private provider quota details".getBytes(StandardCharsets.UTF_8);
 
         ApiException exception = assertThrows(ApiException.class,
-                () -> client(properties()).generate("synthetic prompt", null, "corr-123"));
+                () -> client(properties()).generate("synthetic prompt", null, CORRELATION_ID));
 
         assertEquals(429, exception.getStatus().value());
         assertFalse(exception.getMessage().contains("private provider quota details"));
@@ -93,7 +95,7 @@ class WorkflowAiServiceClientTest {
         responseBody = "shared secret rejected".getBytes(StandardCharsets.UTF_8);
 
         ApiException exception = assertThrows(ApiException.class,
-                () -> client(properties()).generate("synthetic prompt", null, "corr-123"));
+                () -> client(properties()).generate("synthetic prompt", null, CORRELATION_ID));
 
         assertEquals(503, exception.getStatus().value());
         assertFalse(exception.getMessage().contains("shared secret"));
@@ -106,7 +108,7 @@ class WorkflowAiServiceClientTest {
         properties.setReadTimeoutMs(40);
 
         ApiException exception = assertThrows(ApiException.class,
-                () -> client(properties).generate("synthetic prompt", null, "corr-123"));
+                () -> client(properties).generate("synthetic prompt", null, CORRELATION_ID));
 
         assertEquals(504, exception.getStatus().value());
         assertEquals(1, requestCount.get());
@@ -120,7 +122,7 @@ class WorkflowAiServiceClientTest {
         properties.setMaxResponseBytes(16);
 
         ApiException exception = assertThrows(ApiException.class,
-                () -> client(properties).generate("synthetic prompt", null, "corr-123"));
+                () -> client(properties).generate("synthetic prompt", null, CORRELATION_ID));
 
         assertEquals(502, exception.getStatus().value());
         assertEquals("AI_RESPONSE_TOO_LARGE", exception.getCode());
@@ -131,7 +133,7 @@ class WorkflowAiServiceClientTest {
         WorkflowAiProperties properties = new WorkflowAiProperties();
 
         ApiException exception = assertThrows(ApiException.class,
-                () -> client(properties).generate("synthetic prompt", null, "corr-123"));
+                () -> client(properties).generate("synthetic prompt", null, CORRELATION_ID));
 
         assertEquals(503, exception.getStatus().value());
         assertEquals("AI_SERVICE_NOT_CONFIGURED", exception.getCode());
@@ -144,7 +146,7 @@ class WorkflowAiServiceClientTest {
         properties.setSharedSecret("replace-with-a-long-placeholder-secret-value");
 
         ApiException exception = assertThrows(ApiException.class,
-                () -> client(properties).generate("synthetic prompt", null, "corr-123"));
+                () -> client(properties).generate("synthetic prompt", null, CORRELATION_ID));
 
         assertEquals(503, exception.getStatus().value());
         assertEquals(0, requestCount.get());
@@ -156,7 +158,7 @@ class WorkflowAiServiceClientTest {
         properties.setBaseUrl("not-a-url");
 
         ApiException exception = assertThrows(ApiException.class,
-                () -> client(properties).generate("synthetic prompt", null, "corr-123"));
+                () -> client(properties).generate("synthetic prompt", null, CORRELATION_ID));
 
         assertEquals(503, exception.getStatus().value());
         assertEquals(0, requestCount.get());

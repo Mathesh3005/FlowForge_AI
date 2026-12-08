@@ -11,6 +11,7 @@ import com.flowforge.backend.workflow.service.WorkflowExecutionFinalizer;
 import com.flowforge.backend.workflow.service.WorkflowExecutionRecoveryService;
 import com.flowforge.backend.workflow.service.WorkflowExecutionClaim;
 import com.flowforge.backend.workflow.service.StepProcessingResult;
+import com.flowforge.backend.workflow.service.WorkflowAiServiceClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -18,6 +19,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -33,6 +35,12 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -76,6 +84,9 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
 
     @Autowired
     private PlatformTransactionManager transactionManager;
+
+    @MockitoBean
+    private WorkflowAiServiceClient aiServiceClient;
 
     @Test
     void startsPublishedWorkflowWithIdempotencyAndTenantScopedReadApis() throws Exception {
@@ -210,6 +221,7 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
 
     @Test
     void cancellingClaimedExecutionClosesAttemptAndFencesLateResult() throws Exception {
+        drainPendingWork();
         TestUser owner = createUser();
         UUID tenantId = createTenant(owner);
         PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
@@ -351,6 +363,16 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
                 .orElseThrow().getStatus().name());
         assertEquals(3, stepAttemptRepository.findByTenantIdAndStepExecutionIdOrderByAttemptNumberAsc(
                 tenantId, executionId).size());
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/steps", tenantId, instanceId)
+                        .session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.steps[0].failureCategory").value("RETRY_EXHAUSTED"))
+                .andExpect(jsonPath("$.steps[0].retryable").value(false))
+                .andExpect(jsonPath("$.steps[0].attempts.length()").value(3))
+                .andExpect(jsonPath("$.steps[0].attempts[0].attemptNumber").value(1))
+                .andExpect(jsonPath("$.steps[0].attempts[0].failureCategory").value("INFRASTRUCTURE_ERROR"))
+                .andExpect(jsonPath("$.steps[0].attempts[0].retryable").value(true))
+                .andExpect(jsonPath("$.steps[0].attempts[2].attemptNumber").value(3));
     }
 
     @Test
@@ -379,6 +401,11 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
                 tenantId, execution.getId()).getFirst().getStatus().name());
         assertFalse(executionFinalizer.finalizeResult(expiredClaim,
                 StepProcessingResult.failure("LATE_RESULT", "Stale result", true)));
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/steps", tenantId, instanceId)
+                        .session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.steps[0].failureCategory").value("TIMEOUT"))
+                .andExpect(jsonPath("$.steps[0].attempts[0].failureCategory").value("TIMEOUT"));
     }
 
     @Test
@@ -611,6 +638,163 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
         mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/decisions", tenantId, taskId)
                         .session(owner.session()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$[0].decision").value("REJECTED"));
+        mockMvc.perform(get("/api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/steps", tenantId, instanceId)
+                        .session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.steps[1].stepKey").value("approval"))
+                .andExpect(jsonPath("$.steps[1].failureCategory").value("APPROVAL_REJECTED"));
+    }
+
+    @Test
+    void explainsPersistedFailureWithSeparateEvidenceAndForwardsCorrelationId() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "failure-explain-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+        WorkflowExecutionClaim claim = executionClaimService.claimNext().orElseThrow();
+        assertTrue(executionFinalizer.finalizeResult(claim,
+                StepProcessingResult.failure("APPROVER_NOT_FOUND", "Failure for person@example.com", false)));
+
+        String question = "Why did this workflow fail?";
+        String correlationId = "6b53d278-1ac1-4f4d-b132-0582fccd8cd9";
+        when(aiServiceClient.explainFailure(eq(question), anyMap(), eq(correlationId))).thenReturn("""
+                {"explanation":"The persisted failure is an application error.",
+                 "confirmedFacts":["The step failed with APPROVER_NOT_FOUND."],
+                 "possibleCauses":["The required approver may be unavailable."],
+                 "correctiveSuggestions":["Review the approval assignment configuration."],
+                 "referencedEvidenceIds":[],"limitations":[]}
+                """);
+
+        MvcResult explained = mockMvc.perform(post(INSTANCES + "/{instanceId}/ai-failure-explanation",
+                                tenantId, instanceId)
+                        .session(owner.session()).with(csrf()).header("X-Correlation-ID", correlationId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("question", question))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.evidence.status").value("FAILED"))
+                .andExpect(jsonPath("$.evidence.steps[0].errorCode").value("APPROVER_NOT_FOUND"))
+                .andExpect(jsonPath("$.evidence.steps[0].failureCategory").value("APPLICATION_ERROR"))
+                .andExpect(jsonPath("$.confirmedFacts[0]").value("The step failed with APPROVER_NOT_FOUND."))
+                .andExpect(jsonPath("$.possibleCauses[0]").exists())
+                .andExpect(jsonPath("$.correctiveSuggestions[0]").exists())
+                .andReturn();
+
+        assertEquals(correlationId, explained.getResponse().getHeader("X-Correlation-ID"));
+        assertFalse(explained.getResponse().getContentAsString().contains("person@example.com"));
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<Map<String, Object>> contextCaptor =
+                org.mockito.ArgumentCaptor.forClass(Map.class);
+        verify(aiServiceClient).explainFailure(eq(question), contextCaptor.capture(), eq(correlationId));
+        assertFalse(contextCaptor.getValue().toString().contains("person@example.com"));
+        assertTrue(contextCaptor.getValue().toString().contains("[REDACTED_EMAIL]"));
+        assertFalse(contextCaptor.getValue().toString().contains("inputData"));
+    }
+
+    @Test
+    void protectsFailureEvidenceAndRejectsMissingOrNonFailedExecutions() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "failure-access-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+        String explanationPath = INSTANCES + "/{instanceId}/ai-failure-explanation";
+        String evidencePath = INSTANCES + "/{instanceId}/steps";
+
+        mockMvc.perform(get(evidencePath, tenantId, instanceId)).andExpect(status().isUnauthorized());
+        mockMvc.perform(post(explanationPath, tenantId, UUID.randomUUID()).session(owner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"question\":\"Why?\"}"))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post(explanationPath, tenantId, instanceId).session(owner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"question\":\"Why?\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("WORKFLOW_INSTANCE_NOT_FAILED"));
+
+        TestUser otherOwner = createUser();
+        UUID otherTenantId = createTenant(otherOwner);
+        mockMvc.perform(get(evidencePath, otherTenantId, instanceId).session(otherOwner.session()))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(post(explanationPath, otherTenantId, instanceId).session(otherOwner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"question\":\"Why?\"}"))
+                .andExpect(status().isNotFound());
+        verifyNoInteractions(aiServiceClient);
+    }
+
+    @Test
+    void workflowAnalyticsRequiresRunReadAndRejectsUnboundedFilters() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        String analyticsPath = WORKFLOWS + "/{workflowId}/analytics";
+
+        mockMvc.perform(get(analyticsPath, tenantId, workflow.workflowId()))
+                .andExpect(status().isUnauthorized());
+
+        TestUser member = createUser();
+        UUID membershipId = invite(owner, tenantId, member);
+        acceptInvitation(member, tenantId, membershipId);
+        mockMvc.perform(get(analyticsPath, tenantId, workflow.workflowId()).session(member.session()))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(get(analyticsPath, tenantId, workflow.workflowId()).session(owner.session())
+                        .param("from", "2026-01-02T00:00:00Z").param("to", "2026-01-01T00:00:00Z"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_ANALYTICS_WINDOW"));
+        mockMvc.perform(get(analyticsPath, tenantId, workflow.workflowId()).session(owner.session())
+                        .param("page", "0").param("size", "51"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_ANALYTICS_PAGE"));
+
+        mockMvc.perform(get(analyticsPath, tenantId, workflow.workflowId()).session(owner.session())
+                        .param("versionId", UUID.randomUUID().toString()))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(get(analyticsPath, tenantId, workflow.workflowId()).session(owner.session())
+                        .param("versionId", workflow.versionId().toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.sampleCounts.totalExecutions").value(0))
+                .andExpect(jsonPath("$.sampleCounts.completed").value(0))
+                .andExpect(jsonPath("$.workflowDuration.sampleCount").value(0))
+                .andExpect(jsonPath("$.stepMetrics.content").isEmpty());
+    }
+
+    @Test
+    void rejectsFailureExplanationWithUnknownEvidenceReferences() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", "failure-reference-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(), Map.of("name", "run")))))
+                .andExpect(status().isCreated()).andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+        WorkflowExecutionClaim claim = executionClaimService.claimNext().orElseThrow();
+        assertTrue(executionFinalizer.finalizeResult(claim,
+                StepProcessingResult.failure("APPROVER_NOT_FOUND", "The approver is unavailable.", false)));
+        when(aiServiceClient.explainFailure(anyString(), anyMap(), anyString())).thenReturn("""
+                {"explanation":"The failed step has evidence.","confirmedFacts":[],"possibleCauses":[],
+                 "correctiveSuggestions":[],"referencedEvidenceIds":["unknown-evidence"],"limitations":[]}
+                """);
+
+        MvcResult response = mockMvc.perform(post(INSTANCES + "/{instanceId}/ai-failure-explanation",
+                        tenantId, instanceId).session(owner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"question\":\"Why?\"}"))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.code").value("AI_SERVICE_INVALID_RESPONSE"))
+                .andReturn();
+        assertFalse(response.getResponse().getContentAsString().contains("unknown-evidence"));
     }
 
     @Test

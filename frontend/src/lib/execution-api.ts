@@ -21,12 +21,75 @@ export interface WorkflowInstanceDetail extends WorkflowInstanceSummary {
   correlationId: string;
 }
 
+export type WorkflowFailureCategory =
+  | "APPLICATION_ERROR"
+  | "INFRASTRUCTURE_ERROR"
+  | "TIMEOUT"
+  | "RETRY_EXHAUSTED"
+  | "APPROVAL_REJECTED"
+  | "UNKNOWN";
+
+export interface WorkflowStepAttemptEvidence {
+  evidenceId: string;
+  attemptNumber: number;
+  status: "RUNNING" | "SUCCEEDED" | "FAILED" | "TIMED_OUT" | "CANCELLED";
+  errorCode: string | null;
+  failureCategory: WorkflowFailureCategory | null;
+  retryable: boolean | null;
+  errorMessage: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface WorkflowStepExecutionEvidence {
+  evidenceId: string;
+  stepKey: string;
+  stepName: string;
+  stepType: string;
+  executionStatus: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  attemptCount: number;
+  errorCode: string | null;
+  failureCategory: WorkflowFailureCategory | null;
+  retryable: boolean | null;
+  errorMessage: string | null;
+  attempts: WorkflowStepAttemptEvidence[];
+}
+
+export interface WorkflowExecutionEvidence {
+  instanceId: string;
+  workflowVersionId: string;
+  workflowVersionNumber: number;
+  status: ExecutionStatus;
+  steps: WorkflowStepExecutionEvidence[];
+  historyTruncated: boolean;
+}
+
+export interface WorkflowAiFailureExplanationResponse {
+  evidence: WorkflowExecutionEvidence;
+  explanation: string;
+  confirmedFacts: string[];
+  possibleCauses: string[];
+  correctiveSuggestions: string[];
+  referencedEvidenceIds: string[];
+  limitations: string[];
+}
+
+export interface ExplainWorkflowFailureRequest {
+  tenantId: string;
+  instanceId: string;
+  question: string;
+}
+
 export const executionQueryKeys = {
   tenant: (tenantId: string) => ["executions", tenantId] as const,
   list: (tenantId: string, params: ExecutionListParams) =>
     ["executions", tenantId, "list", params] as const,
   detail: (tenantId: string, instanceId: string) =>
     ["executions", tenantId, "detail", instanceId] as const,
+  steps: (tenantId: string, instanceId: string) =>
+    ["executions", tenantId, "steps", instanceId] as const,
   counts: (tenantId: string) =>
     ["executions", tenantId, "counts"] as const,
 };
@@ -52,6 +115,28 @@ export async function getWorkflowInstance(
 ): Promise<WorkflowInstanceDetail> {
   const response = await apiClient.get<WorkflowInstanceDetail>(
     `${tenantPath(tenantId)}/${encodeURIComponent(instanceId)}`,
+  );
+  return response.data;
+}
+
+export async function getWorkflowExecutionEvidence(
+  tenantId: string,
+  instanceId: string,
+): Promise<WorkflowExecutionEvidence> {
+  const response = await apiClient.get<WorkflowExecutionEvidence>(
+    `${tenantPath(tenantId)}/${encodeURIComponent(instanceId)}/steps`,
+  );
+  return response.data;
+}
+
+export async function explainWorkflowFailure({
+  tenantId,
+  instanceId,
+  question,
+}: ExplainWorkflowFailureRequest): Promise<WorkflowAiFailureExplanationResponse> {
+  const response = await apiClient.post<WorkflowAiFailureExplanationResponse>(
+    `${tenantPath(tenantId)}/${encodeURIComponent(instanceId)}/ai-failure-explanation`,
+    { question },
   );
   return response.data;
 }

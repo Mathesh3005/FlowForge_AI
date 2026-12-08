@@ -168,7 +168,7 @@ public class StepExecution {
     public void retry(UUID token, String code, String message, Instant availableAt, Instant now) {
         requireClaim(token, now);
         status = StepExecutionStatus.READY;
-        this.errorCode = code;
+        this.errorCode = WorkflowFailureClassification.safeErrorCode(code);
         this.errorMessage = safeMessage(message);
         this.availableAt = availableAt;
         clearLease();
@@ -177,7 +177,7 @@ public class StepExecution {
     public void fail(UUID token, String code, String message, Instant now) {
         requireClaim(token, now);
         status = StepExecutionStatus.FAILED;
-        errorCode = code;
+        errorCode = WorkflowFailureClassification.safeErrorCode(code);
         errorMessage = safeMessage(message);
         finishedAt = now;
         clearLease();
@@ -230,8 +230,7 @@ public class StepExecution {
     }
 
     private static String safeMessage(String message) {
-        if (message == null || message.isBlank()) return "Step execution failed.";
-        return message.length() <= 500 ? message : message.substring(0, 500);
+        return WorkflowFailureClassification.sanitizeMessage(message);
     }
 
     private static Map<String, Object> immutableObject(Map<String, Object> value) {

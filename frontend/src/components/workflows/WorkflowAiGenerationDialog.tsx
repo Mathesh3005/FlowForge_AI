@@ -8,6 +8,8 @@ import {
 interface WorkflowAiGenerationDialogProps {
   open: boolean;
   roleCodes: string[];
+  roleCatalogLoading?: boolean;
+  roleCatalogUnavailable?: boolean;
   isSubmitting: boolean;
   error?: string;
   onClose: () => void;
@@ -17,6 +19,8 @@ interface WorkflowAiGenerationDialogProps {
 export function WorkflowAiGenerationDialog({
   open,
   roleCodes,
+  roleCatalogLoading = false,
+  roleCatalogUnavailable = false,
   isSubmitting,
   error,
   onClose,
@@ -90,6 +94,18 @@ export function WorkflowAiGenerationDialog({
             placeholder="Do not request role-based approval"
             value={approvalRoleCode}
           />
+        )}
+
+        {roleCatalogLoading && (
+          <p className="text-sm text-slate-500" role="status">
+            Loading tenant approval roles…
+          </p>
+        )}
+
+        {roleCatalogUnavailable && (
+          <p className="text-sm text-amber-700" role="status">
+            Approval roles are unavailable. You can still generate a draft without assigning a role.
+          </p>
         )}
 
         {error && (

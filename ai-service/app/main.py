@@ -21,7 +21,10 @@ from app.providers.gemini_provider import GeminiProvider
 from app.providers.structured import StructuredOutputProvider
 from app.schemas.errors import FieldError, ProblemDetails
 from app.services.text_generation import TextGenerationService
+from app.services.workflow_assistant import WorkflowAssistantService
+from app.services.workflow_failure_explanation import WorkflowFailureExplanationService
 from app.services.workflow_generation import WorkflowGenerationService
+from app.services.workflow_optimization import WorkflowOptimizationService
 
 _logger = logging.getLogger("flowforge.ai")
 
@@ -201,6 +204,30 @@ def create_app(
     structured_provider = getattr(provider, "generate_structured_json", None)
     application.state.workflow_generation_service = (
         WorkflowGenerationService(
+            cast(StructuredOutputProvider, provider),
+            resolved_settings.gemini_model,
+        )
+        if resolved_settings.ai_provider == "gemini" and callable(structured_provider)
+        else None
+    )
+    application.state.workflow_assistant_service = (
+        WorkflowAssistantService(
+            cast(StructuredOutputProvider, provider),
+            resolved_settings.gemini_model,
+        )
+        if resolved_settings.ai_provider == "gemini" and callable(structured_provider)
+        else None
+    )
+    application.state.workflow_failure_explanation_service = (
+        WorkflowFailureExplanationService(
+            cast(StructuredOutputProvider, provider),
+            resolved_settings.gemini_model,
+        )
+        if resolved_settings.ai_provider == "gemini" and callable(structured_provider)
+        else None
+    )
+    application.state.workflow_optimization_service = (
+        WorkflowOptimizationService(
             cast(StructuredOutputProvider, provider),
             resolved_settings.gemini_model,
         )

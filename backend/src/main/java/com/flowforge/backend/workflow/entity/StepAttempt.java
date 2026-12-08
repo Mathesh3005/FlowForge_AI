@@ -79,18 +79,29 @@ public class StepAttempt {
     }
 
     public void fail(String code, String message, Instant now) {
+        fail(code, message, WorkflowFailureClassification.classify(code, false), false, now);
+    }
+
+    public void fail(String code, String message, WorkflowFailureCategory failureCategory, boolean retryable,
+                     Instant now) {
         requireRunning();
         status = StepAttemptStatus.FAILED;
-        errorCode = code;
-        errorDetails = Map.of("message", message == null ? "Step execution failed." : message);
+        errorCode = WorkflowFailureClassification.safeErrorCode(code);
+        errorDetails = Map.of("message", WorkflowFailureClassification.sanitizeMessage(message),
+                "failureCategory", failureCategory.name(), "retryable", retryable);
         finishedAt = now;
     }
 
     public void timeOut(Instant now) {
+        timeOut(true, now);
+    }
+
+    public void timeOut(boolean retryable, Instant now) {
         requireRunning();
         status = StepAttemptStatus.TIMED_OUT;
         errorCode = "LEASE_EXPIRED";
-        errorDetails = Map.of("message", "The worker lease expired before completion.");
+        errorDetails = Map.of("message", "The worker lease expired before completion.",
+                "failureCategory", WorkflowFailureCategory.TIMEOUT.name(), "retryable", retryable);
         finishedAt = now;
     }
 

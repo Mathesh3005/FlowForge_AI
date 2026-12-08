@@ -470,14 +470,16 @@ describe("execution monitoring", () => {
     ).toBe(false);
   });
 
-  it("loads details, authorized data, and clearly reports unavailable history", async () => {
+  it("loads details and explains that step evidence is shown for failed executions", async () => {
     renderExecutions(`/executions/${executionId}?tenantId=${tenantId}`);
 
     expect(await screen.findByRole("heading", { name: "Execution details" })).toBeVisible();
     expect(screen.getByText(/INV-142/)).toBeVisible();
     expect(screen.getByText(/finance/)).toBeVisible();
     expect(
-      screen.getByText("Step and attempt history unavailable"),
+      screen.getByText(
+        "Detailed failure evidence and the AI explanation panel are available when an execution has failed.",
+      ),
     ).toBeVisible();
     expect(
       screen.queryByText(/Failure details are not included/),
@@ -490,6 +492,7 @@ describe("execution monitoring", () => {
             `/tenants/${tenantId}/workflow-instances/${executionId}`,
       ),
     ).toBe(true);
+    expect(requests.some(({ method, path }) => method === "GET" && path.endsWith("/steps"))).toBe(false);
   });
 
   it("requires cancellation permission and confirmation before cancelling", async () => {

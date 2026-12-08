@@ -19,6 +19,7 @@ import {
 import type { ExecutionStatus } from "../lib/dashboard-api";
 import { getApiErrorResponse } from "../lib/api-errors";
 import { getExecutionErrorMessage } from "../lib/execution-errors";
+import { WorkflowFailureExplanationPanel } from "../components/executions/WorkflowFailureExplanationPanel";
 
 const permissions = {
   read: "WORKFLOW_RUN_READ",
@@ -396,21 +397,16 @@ export function ExecutionDetailsPage() {
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <LifecyclePanel instance={instance} />
-        <section className="rounded-panel border border-amber-200 bg-amber-50 p-5">
-          <h2 className="text-sm font-semibold text-amber-950">
-            Step and attempt history unavailable
-          </h2>
-          <p className="mt-2 text-sm leading-6 text-amber-900">
-            The backend persists step executions and attempts but does not expose
-            read endpoints for their status, duration, retry history, or failure
-            details. This page does not infer or fabricate those records.
-          </p>
-          {instance.status === "FAILED" ? (
-            <p className="mt-3 text-sm font-medium text-amber-950">
-              Failure details are not included in the workflow-instance response.
+        {instance.status === "FAILED" && tenantId ? (
+          <WorkflowFailureExplanationPanel instanceId={instance.id} tenantId={tenantId} />
+        ) : (
+          <section className="rounded-panel border border-slate-200 bg-white p-5 shadow-card">
+            <h2 className="text-sm font-semibold text-slate-900">Step execution evidence</h2>
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              Detailed failure evidence and the AI explanation panel are available when an execution has failed.
             </p>
-          ) : null}
-        </section>
+          </section>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">

@@ -262,10 +262,33 @@ function defaultBackend({ method, path, params, body }: MockRequest): MockRespon
     return { status: 200, data: workflowDetail };
   }
   if (
+    method === "GET" &&
+    path.endsWith(`/tenants/${tenantId}/roles`)
+  ) {
+    return {
+      status: 200,
+      data: [{ code: "APPROVER" }, { code: "FINANCE_REVIEWER" }],
+    };
+  }
+  if (
     method === "POST" &&
     path.endsWith(`/workflows/${workflowId}/ai-drafts`)
   ) {
     return { status: 201, data: aiGeneratedDraft };
+  }
+  if (
+    method === "POST" &&
+    path.endsWith(`/workflows/${workflowId}/ai-assistant/messages`)
+  ) {
+    return {
+      status: 200,
+      data: {
+        answer: "The definition routes work from the start step to the end step.",
+        keyPoints: ["The workflow has a start and an end step."],
+        referencedStepKeys: ["start", "end"],
+        limitations: ["Runtime history is not available."],
+      },
+    };
   }
   if (
     method === "GET" &&
@@ -1025,7 +1048,7 @@ describe("workflow management", () => {
     renderWorkflows(
       `/workflows/${workflowId}?tenantId=${tenantId}`,
       fullPermissions,
-      ["APPROVER", "FINANCE_REVIEWER"],
+      [],
     );
 
     await user.click(
@@ -1075,6 +1098,186 @@ describe("workflow management", () => {
     expect(
       await screen.findByRole("button", { name: "Save draft" }),
     ).toBeVisible();
+  });
+
+  it("does not offer membership roles when the tenant role catalog is unauthorized", async () => {
+    const user = userEvent.setup();
+    backend = (request) => {
+      if (
+        request.method === "GET" &&
+        request.path.endsWith(`/tenants/${tenantId}/roles`)
+      ) {
+        return apiError(403, "Tenant role catalog access denied");
+      }
+      return defaultBackend(request);
+    };
+    renderWorkflows(
+      `/workflows/${workflowId}?tenantId=${tenantId}`,
+      fullPermissions,
+      ["MEMBERSHIP_ONLY_ROLE"],
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Generate draft with AI" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Generate workflow draft",
+    });
+    expect(
+      await within(dialog).findByText(/Approval roles are unavailable\./),
+    ).toBeVisible();
+    expect(
+      within(dialog).queryByLabelText("Approval role (optional)"),
+    ).not.toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent("MEMBERSHIP_ONLY_ROLE");
+  });
+
+  it("surfaces a safe backend rejection when a selected role is no longer available", async () => {
+    const user = userEvent.setup();
+    backend = (request) => {
+      if (
+        request.method === "POST" &&
+        request.path.endsWith(`/workflows/${workflowId}/ai-drafts`)
+      ) {
+        return apiError(404, "Sensitive role lookup details");
+      }
+      return defaultBackend(request);
+    };
+    renderWorkflows(`/workflows/${workflowId}?tenantId=${tenantId}`);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Generate draft with AI" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Generate workflow draft",
+    });
+    const roleSelector = await within(dialog).findByLabelText(
+      "Approval role (optional)",
+    );
+    await user.selectOptions(roleSelector, "APPROVER");
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "Describe the workflow" }),
+      "Route a review to an approval role.",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Generate draft" }),
+    );
+
+    const error = await within(dialog).findByRole("alert");
+    expect(error).toBeVisible();
+    expect(error).not.toHaveTextContent("Sensitive role lookup details");
+    expect(screen.getByTestId("current-location")).toHaveTextContent(
+      `/workflows/${workflowId}?tenantId=${tenantId}`,
+    );
+  });
+
+  it("asks questions about the selected version and renders structured answers and follow-ups", async () => {
+    const user = userEvent.setup();
+    renderWorkflows(`/workflows/${workflowId}?tenantId=${tenantId}`);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Ask AI Assistant" }),
+    );
+    expect(
+      screen.getByText(/Answers are AI-generated using the selected workflow definition only/),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Ask a question about the steps or transitions in this version."),
+    ).toBeVisible();
+
+    const questionInput = screen.getByRole("textbox", { name: "Your question" });
+    await user.type(questionInput, "What does this workflow do?");
+    await user.click(screen.getByRole("button", { name: "Ask assistant" }));
+
+    expect(
+      await screen.findByText(
+        "The definition routes work from the start step to the end step.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("The workflow has a start and an end step.")).toBeVisible();
+    expect(screen.getByText("Runtime history is not available.")).toBeVisible();
+    expect(screen.getByText("What does this workflow do?")).toBeVisible();
+    expect(screen.getByText("start", { selector: "code" })).toBeVisible();
+    expect(screen.getByText("end", { selector: "code" })).toBeVisible();
+
+    const assistantRequests = requests.filter(({ method, path }) =>
+      method === "POST" &&
+      path.endsWith(`/workflows/${workflowId}/ai-assistant/messages`),
+    );
+    expect(assistantRequests).toHaveLength(1);
+    expect(assistantRequests[0].body).toEqual({
+      question: "What does this workflow do?",
+      versionId: publishedVersionId,
+    });
+
+    await user.type(questionInput, "Which steps are involved?");
+    await user.click(screen.getByRole("button", { name: "Ask assistant" }));
+    expect(
+      await screen.findByText("Which steps are involved?"),
+    ).toBeVisible();
+    await waitFor(() => {
+      expect(
+        requests.filter(({ method, path }) =>
+          method === "POST" &&
+          path.endsWith(`/workflows/${workflowId}/ai-assistant/messages`),
+        ),
+      ).toHaveLength(2);
+    });
+  });
+
+  it("shows a loading state and prevents duplicate assistant submissions", async () => {
+    const user = userEvent.setup();
+    renderWorkflows(`/workflows/${workflowId}?tenantId=${tenantId}`);
+    await user.click(
+      await screen.findByRole("button", { name: "Ask AI Assistant" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Your question" }),
+      "Explain this version.",
+    );
+    responseDelay = 250;
+
+    const askButton = screen.getByRole("button", { name: "Ask assistant" });
+    await user.click(askButton);
+
+    expect(askButton).toBeDisabled();
+    expect(screen.getByText(/Thinking about version 2/)).toBeVisible();
+    await waitFor(() => {
+      expect(
+        requests.filter(({ method, path }) =>
+          method === "POST" &&
+          path.endsWith(`/workflows/${workflowId}/ai-assistant/messages`),
+        ),
+      ).toHaveLength(1);
+    });
+    expect(
+      await screen.findByText(
+        "The definition routes work from the start step to the end step.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("shows a sanitized assistant API failure and permits retry", async () => {
+    const user = userEvent.setup();
+    backend = (request) =>
+      request.method === "POST" &&
+      request.path.endsWith(`/workflows/${workflowId}/ai-assistant/messages`)
+        ? apiError(502, "Internal provider credentials and response details")
+        : defaultBackend(request);
+    renderWorkflows(`/workflows/${workflowId}?tenantId=${tenantId}`);
+    await user.click(
+      await screen.findByRole("button", { name: "Ask AI Assistant" }),
+    );
+    await user.type(
+      screen.getByRole("textbox", { name: "Your question" }),
+      "Explain the workflow.",
+    );
+    await user.click(screen.getByRole("button", { name: "Ask assistant" }));
+
+    const error = await screen.findByRole("alert");
+    expect(error).toHaveTextContent("workflow service is temporarily unavailable");
+    expect(error).not.toHaveTextContent("Internal provider credentials");
+    expect(screen.getByRole("button", { name: "Ask assistant" })).toBeEnabled();
   });
 
   it("shows a safe generation error and stays on the workflow page", async () => {

@@ -9,6 +9,8 @@ import {
 import { useAuth } from "../app/auth-context";
 import { WorkflowDefinitionEditorDialog } from "../components/workflows/WorkflowDefinitionEditorDialog";
 import { WorkflowAiGenerationDialog } from "../components/workflows/WorkflowAiGenerationDialog";
+import { WorkflowAiAssistant } from "../components/workflows/WorkflowAiAssistant";
+import { WorkflowOptimizationPanel } from "../components/workflows/WorkflowOptimizationPanel";
 import { WorkflowMetadataDialog } from "../components/workflows/WorkflowMetadataDialog";
 import {
   Badge,
@@ -24,6 +26,7 @@ import {
   activateWorkflow,
   createWorkflowVersion,
   generateWorkflowDraft,
+  getTenantRoleCodes,
   getWorkflow,
   getWorkflowVersion,
   publishWorkflowVersion,
@@ -123,6 +126,7 @@ export function WorkflowDetailsPage() {
   const tenantId = selectedMembership?.tenantId;
   const permissions = selectedMembership?.permissions ?? [];
   const canRead = permissions.includes(workflowPermissions.read);
+  const canReadAnalytics = permissions.includes("WORKFLOW_RUN_READ");
   const canUpdate = permissions.includes(workflowPermissions.update);
   const canPublish = permissions.includes(workflowPermissions.publish);
 
@@ -196,6 +200,22 @@ export function WorkflowDetailsPage() {
         selectedVersionId &&
         selectedVersionSummary &&
         canRead,
+    ),
+    retry: false,
+  });
+  const approvalRolesQuery = useQuery({
+    queryKey:
+      tenantId
+        ? workflowQueryKeys.roleCatalog(tenantId)
+        : ["tenant-roles", "unavailable"],
+    queryFn: () => {
+      if (!tenantId) {
+        throw new Error("The tenant could not be identified.");
+      }
+      return getTenantRoleCodes(tenantId);
+    },
+    enabled: Boolean(
+      tenantId && canUpdate && aiGenerationDialogOpen && !tenantSelectionInvalid,
     ),
     retry: false,
   });
@@ -902,8 +922,26 @@ export function WorkflowDetailsPage() {
                   </div>
                 </div>
               ) : null}
+              {tenantId && workflow && (
+                <WorkflowAiAssistant
+                  tenantId={tenantId}
+                  key={`${workflow.id}-${selectedVersionSummary.id}`}
+                  versionId={selectedVersionSummary.id}
+                  versionNumber={selectedVersionSummary.versionNumber}
+                  workflowId={workflow.id}
+                  workflowName={workflow.name}
+                />
+              )}
             </section>
           )}
+          {tenantId && workflow ? (
+            <WorkflowOptimizationPanel
+              canReadAnalytics={canReadAnalytics}
+              tenantId={tenantId}
+              versions={workflow.versions}
+              workflowId={workflow.id}
+            />
+          ) : null}
         </>
       ) : null}
 
@@ -934,6 +972,8 @@ export function WorkflowDetailsPage() {
             : undefined
         }
         isSubmitting={generateDraftMutation.isPending}
+        roleCatalogLoading={approvalRolesQuery.isLoading}
+        roleCatalogUnavailable={approvalRolesQuery.isError}
         onClose={() => {
           setAiGenerationDialogOpen(false);
           generateDraftMutation.reset();
@@ -947,7 +987,7 @@ export function WorkflowDetailsPage() {
           });
         }}
         open={aiGenerationDialogOpen}
-        roleCodes={selectedMembership?.roles ?? []}
+        roleCodes={approvalRolesQuery.data ?? []}
       />
       {versionQuery.data && (
         <WorkflowDefinitionEditorDialog

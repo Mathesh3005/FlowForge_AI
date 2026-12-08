@@ -10,6 +10,7 @@ import com.flowforge.backend.rbac.repository.RoleRepository;
 import com.flowforge.backend.workflow.entity.ApprovalTask;
 import com.flowforge.backend.workflow.entity.StepAttempt;
 import com.flowforge.backend.workflow.entity.StepExecution;
+import com.flowforge.backend.workflow.entity.WorkflowFailureClassification;
 import com.flowforge.backend.workflow.entity.WorkflowInstance;
 import com.flowforge.backend.workflow.entity.WorkflowInstanceStatus;
 import com.flowforge.backend.workflow.repository.ApprovalTaskRepository;
@@ -66,7 +67,9 @@ public class WorkflowExecutionFinalizer {
                 .orElseThrow(() -> new WorkflowExecutionException("STEP_ATTEMPT_NOT_FOUND",
                         "The claimed step attempt no longer exists."));
         if (!result.successful()) {
-            attempt.fail(result.errorCode(), result.errorMessage(), now);
+            attempt.fail(result.errorCode(), result.errorMessage(),
+                    WorkflowFailureClassification.classify(result.errorCode(), result.retryable()),
+                    result.retryable(), now);
             if (result.retryable() && execution.getAttemptCount() < retryPolicy.maxAttempts()) {
                 execution.retry(claim.leaseToken(), result.errorCode(), result.errorMessage(),
                         retryPolicy.nextAvailableAt(claim.attemptNumber(), now), now);

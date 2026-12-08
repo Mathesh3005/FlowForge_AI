@@ -131,6 +131,127 @@ export interface WorkflowAiGenerationRequest {
 
 export type WorkflowAiGenerationResponse = WorkflowVersionDetail;
 
+export interface WorkflowAiAssistantRequest {
+  question: string;
+  versionId?: string;
+}
+
+export interface WorkflowAiAssistantResponse {
+  answer: string;
+  keyPoints: string[];
+  referencedStepKeys: string[];
+  limitations: string[];
+}
+
+export interface WorkflowAnalyticsParams {
+  from: string;
+  to: string;
+  versionId?: string;
+  page?: number;
+  size?: number;
+}
+
+export interface WorkflowAnalyticsResponse {
+  workflowId: string;
+  window: { from: string; to: string; asOf: string; trendInterval: "day" | "week" };
+  cohortDefinition: string;
+  sampleCounts: {
+    totalExecutions: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+    active: number;
+  };
+  workflowDuration: {
+    averageMetricId: string;
+    averageMs: number | null;
+    minimumMetricId: string;
+    minimumMs: number | null;
+    maximumMetricId: string;
+    maximumMs: number | null;
+    sampleCount: number;
+  };
+  outcomeRates: {
+    completionMetricId: string;
+    completionRate: number | null;
+    failureMetricId: string;
+    failureRate: number | null;
+    terminalCount: number;
+    denominatorDefinition: string;
+  };
+  approvalMetrics: {
+    averageDecisionWaitMetricId: string;
+    averageDecisionWaitMs: number | null;
+    decisionCount: number;
+    cancelledCount: number;
+    expiredCount: number;
+    pendingCount: number;
+    pendingAgeMetricId: string;
+    averagePendingAgeMs: number | null;
+    pendingAgeSampleCount: number;
+    pendingAgeDefinition: string;
+  };
+  stepMetrics: {
+    page: number;
+    size: number;
+    totalElements: number;
+    totalPages: number;
+    hasNext: boolean;
+    content: Array<{
+      metricId: string;
+      workflowVersionId: string;
+      versionNumber: number;
+      workflowStepId: string;
+      stepKey: string;
+      stepName: string;
+      stepType: string;
+      stepExecutionCount: number;
+      averageLogicalElapsedMs: number | null;
+      logicalElapsedSampleCount: number;
+      totalAttemptProcessingMs: number | null;
+      averageAttemptProcessingMs: number | null;
+      attemptProcessingSampleCount: number;
+      failedAttemptCount: number;
+      timedOutAttemptCount: number;
+      retryCount: number;
+      averageApprovalDecisionWaitMs: number | null;
+      approvalDecisionCount: number;
+      cancelledApprovalCount: number;
+      pendingApprovalCount: number;
+      averagePendingApprovalAgeMs: number | null;
+    }>;
+  };
+  executionTrends: Array<{
+    metricId: string;
+    bucketStart: string;
+    launched: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+    active: number;
+  }>;
+  limitations: string[];
+}
+
+export interface WorkflowAiOptimizationRequest extends WorkflowAnalyticsParams {
+  question?: string;
+}
+
+export interface WorkflowAiOptimizationResponse {
+  metrics: WorkflowAnalyticsResponse;
+  ai: {
+    summary: string;
+    bottlenecks: Array<{ observation: string; metricRefs: string[] }>;
+    hypotheses: Array<{ hypothesis: string; metricRefs: string[] }>;
+    recommendations: Array<{
+      suggestion: string;
+      metricRefs: string[];
+      limitations: string[];
+    }>;
+    limitations: string[];
+  };
+}
+
 export const WORKFLOW_AI_PROMPT_MAX_LENGTH = 20_000;
 
 export interface WorkflowValidationIssue {
@@ -164,6 +285,7 @@ export const workflowQueryKeys = {
     [...workflowQueryKeys.tenant(tenantId), workflowId] as const,
   version: (tenantId: string, workflowId: string, versionId: string) =>
     [...workflowQueryKeys.detail(tenantId, workflowId), "version", versionId] as const,
+  roleCatalog: (tenantId: string) => ["tenant-roles", tenantId] as const,
 };
 
 export async function listWorkflows(
@@ -238,6 +360,49 @@ export async function generateWorkflowDraft(
     request,
   );
   return response.data;
+}
+
+export async function askWorkflowAiAssistant(
+  tenantId: string,
+  workflowId: string,
+  request: WorkflowAiAssistantRequest,
+): Promise<WorkflowAiAssistantResponse> {
+  const response = await apiClient.post<WorkflowAiAssistantResponse>(
+    `${workflowPath(tenantId, workflowId)}/ai-assistant/messages`,
+    request,
+  );
+  return response.data;
+}
+
+export async function getWorkflowAnalytics(
+  tenantId: string,
+  workflowId: string,
+  params: WorkflowAnalyticsParams,
+): Promise<WorkflowAnalyticsResponse> {
+  const response = await apiClient.get<WorkflowAnalyticsResponse>(
+    `${workflowPath(tenantId, workflowId)}/analytics`,
+    { params },
+  );
+  return response.data;
+}
+
+export async function optimizeWorkflow(
+  tenantId: string,
+  workflowId: string,
+  request: WorkflowAiOptimizationRequest,
+): Promise<WorkflowAiOptimizationResponse> {
+  const response = await apiClient.post<WorkflowAiOptimizationResponse>(
+    `${workflowPath(tenantId, workflowId)}/ai-optimization`,
+    request,
+  );
+  return response.data;
+}
+
+export async function getTenantRoleCodes(tenantId: string): Promise<string[]> {
+  const response = await apiClient.get<Array<{ code: string }>>(
+    `/tenants/${encodeURIComponent(tenantId)}/roles`,
+  );
+  return response.data.map((role) => role.code);
 }
 
 export async function getWorkflowVersion(
