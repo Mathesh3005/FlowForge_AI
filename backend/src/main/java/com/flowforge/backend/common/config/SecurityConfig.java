@@ -3,6 +3,8 @@ package com.flowforge.backend.common.config;
 import com.flowforge.backend.common.exception.ApiAccessDeniedHandler;
 import com.flowforge.backend.common.exception.ApiAuthenticationEntryPoint;
 import com.flowforge.backend.identity.config.IdentityProperties;
+import com.flowforge.backend.identity.config.EmailVerificationProperties;
+import com.flowforge.backend.identity.config.LoginThrottleProperties;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -20,7 +22,8 @@ import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 
 @Configuration
 @EnableMethodSecurity
-@EnableConfigurationProperties(IdentityProperties.class)
+@EnableConfigurationProperties({IdentityProperties.class, EmailVerificationProperties.class,
+        LoginThrottleProperties.class})
 public class SecurityConfig {
 
     @Bean
@@ -61,7 +64,9 @@ public class SecurityConfig {
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers(HttpMethod.POST,
                                 "/api/v1/auth/register",
-                                "/api/v1/auth/login"
+                                "/api/v1/auth/login",
+                                "/api/v1/auth/verify-email",
+                                "/api/v1/auth/resend-verification"
                         ).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/csrf").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/info").permitAll()

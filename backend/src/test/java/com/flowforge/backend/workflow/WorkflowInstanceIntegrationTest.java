@@ -89,6 +89,55 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
     private WorkflowAiServiceClient aiServiceClient;
 
     @Test
+    void executionPayloadRequiresExplicitPermissionForAllDetailResponses() throws Exception {
+        drainPendingWork();
+        TestUser tenantAdministrator = createUser();
+        UUID tenantId = createTenant(tenantAdministrator);
+        PublishedWorkflow workflow = createPublishedWorkflow(tenantAdministrator, tenantId);
+        String inputSecret = "input-sensitive-value-" + UUID.randomUUID();
+        MvcResult started = mockMvc.perform(post(INSTANCES, tenantId).session(tenantAdministrator.session()).with(csrf())
+                        .header("Idempotency-Key", "payload-access-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(),
+                                Map.of("name", inputSecret)))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.inputData.name").value(inputSecret))
+                .andReturn();
+        UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
+                .path("id").asString());
+        String contextSecret = "context-sensitive-value-" + UUID.randomUUID();
+        String outputSecret = "output-sensitive-value-" + UUID.randomUUID();
+        jdbcTemplate.update("UPDATE workflow_instances SET context_data = ?::jsonb, output_data = ?::jsonb WHERE id = ?",
+                objectMapper.writeValueAsString(Map.of("secret", contextSecret)),
+                objectMapper.writeValueAsString(Map.of("secret", outputSecret)), instanceId);
+
+        assertPayloadVisible(tenantAdministrator, tenantId, instanceId, inputSecret, contextSecret, outputSecret);
+
+        TestUser workflowAdministrator = createUser();
+        grantBuiltInRole(tenantAdministrator, workflowAdministrator, tenantId, "WORKFLOW_ADMIN");
+        TestUser manager = createUser();
+        grantBuiltInRole(tenantAdministrator, manager, tenantId, "MANAGER");
+        TestUser auditor = createUser();
+        grantBuiltInRole(tenantAdministrator, auditor, tenantId, "AUDITOR");
+
+        assertPayloadHidden(workflowAdministrator, tenantId, instanceId);
+        assertPayloadHidden(manager, tenantId, instanceId);
+        assertPayloadHidden(auditor, tenantId, instanceId);
+
+        MvcResult cancelled = mockMvc.perform(post(INSTANCES + "/{instanceId}/cancel", tenantId, instanceId)
+                        .session(workflowAdministrator.session()).with(csrf()))
+                .andExpect(status().isOk()).andReturn();
+        assertPayloadFieldsAbsent(cancelled.getResponse().getContentAsString());
+
+        mockMvc.perform(get(INSTANCES + "/{instanceId}/steps", tenantId, instanceId)
+                        .session(auditor.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.inputData").doesNotExist())
+                .andExpect(jsonPath("$.contextData").doesNotExist())
+                .andExpect(jsonPath("$.outputData").doesNotExist());
+    }
+
+    @Test
     void startsPublishedWorkflowWithIdempotencyAndTenantScopedReadApis() throws Exception {
         TestUser owner = createUser();
         UUID tenantId = createTenant(owner);
@@ -128,6 +177,31 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
         UUID otherTenantId = createTenant(otherOwner);
         mockMvc.perform(get(INSTANCES + "/{instanceId}", otherTenantId, instanceId).session(otherOwner.session()))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void rejectsExcessivelyNestedWorkflowInputBeforePersistingInstance() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        Map<String, Object> definition = new java.util.HashMap<>(startEndDefinition());
+        definition.put("inputSchema", Map.of("type", "object", "additionalProperties", true));
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId, definition);
+        UUID membershipId = currentMembershipId(owner);
+        String idempotencyKey = "deep-input-" + UUID.randomUUID();
+        Object nested = "leaf";
+        for (int i = 0; i < 16; i++) {
+            nested = List.of(nested);
+        }
+
+        mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                        .header("Idempotency-Key", idempotencyKey).contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                startRequest(workflow.workflowId(), Map.of("nested", nested)))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_WORKFLOW_INPUT"));
+
+        assertFalse(workflowInstanceRepository.findByTenantIdAndRequestedByMembershipIdAndIdempotencyKey(
+                tenantId, membershipId, idempotencyKey).isPresent());
     }
 
     @Test
@@ -955,6 +1029,44 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
 
     private static Map<String, Object> step(String key, String type, Map<String, Object> configuration) {
         return Map.of("stepKey", key, "name", key, "type", type, "configuration", configuration);
+    }
+
+    private void grantBuiltInRole(TestUser administrator, TestUser target, UUID tenantId, String roleCode)
+            throws Exception {
+        UUID membershipId = invite(administrator, tenantId, target);
+        acceptInvitation(target, tenantId, membershipId);
+        UUID roleId = jdbcTemplate.queryForObject("SELECT id FROM roles WHERE tenant_id = ? AND code = ?",
+                UUID.class, tenantId, roleCode);
+        jdbcTemplate.update("""
+                INSERT INTO membership_roles (tenant_id, membership_id, role_id, assigned_by_membership_id)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (membership_id, role_id) DO NOTHING
+                """, tenantId, membershipId, roleId, currentMembershipId(administrator));
+    }
+
+    private void assertPayloadVisible(TestUser actor, UUID tenantId, UUID instanceId, String inputSecret,
+                                      String contextSecret, String outputSecret) throws Exception {
+        MvcResult result = mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId)
+                        .session(actor.session()))
+                .andExpect(status().isOk()).andReturn();
+        var response = objectMapper.readTree(result.getResponse().getContentAsString());
+        assertEquals(inputSecret, response.path("inputData").path("name").asString());
+        assertEquals(contextSecret, response.path("contextData").path("secret").asString());
+        assertEquals(outputSecret, response.path("outputData").path("secret").asString());
+    }
+
+    private void assertPayloadHidden(TestUser actor, UUID tenantId, UUID instanceId) throws Exception {
+        MvcResult result = mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId)
+                        .session(actor.session()))
+                .andExpect(status().isOk()).andReturn();
+        assertPayloadFieldsAbsent(result.getResponse().getContentAsString());
+    }
+
+    private void assertPayloadFieldsAbsent(String content) throws Exception {
+        var response = objectMapper.readTree(content);
+        assertFalse(response.has("inputData"));
+        assertFalse(response.has("contextData"));
+        assertFalse(response.has("outputData"));
     }
 
     private void drainPendingWork() {

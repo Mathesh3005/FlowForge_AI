@@ -21,6 +21,7 @@ public final class IdentityPrincipal implements UserDetails, Serializable {
     private final String displayName;
     private final String passwordHash;
     private final UserStatus status;
+    private final boolean emailVerified;
 
     public IdentityPrincipal(User user) {
         userId = user.getId();
@@ -28,6 +29,7 @@ public final class IdentityPrincipal implements UserDetails, Serializable {
         displayName = user.getDisplayName();
         passwordHash = user.getPasswordHash();
         status = user.getStatus();
+        emailVerified = user.isEmailVerified();
     }
 
     public UUID getUserId() {
@@ -70,6 +72,6 @@ public final class IdentityPrincipal implements UserDetails, Serializable {
 
     @Override
     public boolean isEnabled() {
-        return status == UserStatus.ACTIVE;
+        return status == UserStatus.ACTIVE && emailVerified;
     }
 }

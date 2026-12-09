@@ -3,6 +3,7 @@ package com.flowforge.backend.identity;
 import com.flowforge.backend.identity.entity.User;
 import com.flowforge.backend.identity.exception.IdentityException;
 import com.flowforge.backend.identity.repository.UserRepository;
+import com.flowforge.backend.identity.service.EmailVerificationService;
 import com.flowforge.backend.identity.service.IdentityService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,12 +30,15 @@ class IdentityServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @Mock
+    private EmailVerificationService emailVerificationService;
+
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
     private IdentityService identityService;
 
     @BeforeEach
     void setUp() {
-        identityService = new IdentityService(userRepository, passwordEncoder);
+        identityService = new IdentityService(userRepository, passwordEncoder, emailVerificationService);
     }
 
     @Test
@@ -46,9 +50,11 @@ class IdentityServiceTest {
 
         assertEquals("person@example.com", user.getEmail());
         assertEquals("Example User", user.getDisplayName());
+        assertEquals("PENDING_VERIFICATION", user.getStatus().name());
         assertFalse(user.getPasswordHash().equals(PASSWORD));
         assertTrue(passwordEncoder.matches(PASSWORD, user.getPasswordHash()));
         verify(userRepository).existsByEmail("person@example.com");
+        verify(emailVerificationService).issue(user);
     }
 
     @Test

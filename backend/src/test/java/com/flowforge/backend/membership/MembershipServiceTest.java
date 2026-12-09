@@ -44,6 +44,7 @@ class MembershipServiceTest {
         when(tenantAccessService.requireActiveTenantMembership(actorId, tenantId)).thenReturn(actor);
         when(userRepository.findByEmail(email)).thenReturn(Optional.of(user));
         when(user.getStatus()).thenReturn(UserStatus.ACTIVE);
+        when(user.isEmailVerified()).thenReturn(true);
         when(user.getId()).thenReturn(userId);
         when(membershipRepository.findByTenantIdAndUserId(tenantId, userId))
                 .thenReturn(Optional.of(mock(TenantMembership.class)));

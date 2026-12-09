@@ -84,6 +84,23 @@ public class User {
         return displayName;
     }
 
+    public Instant getEmailVerifiedAt() {
+        return emailVerifiedAt;
+    }
+
+    public boolean isEmailVerified() {
+        return emailVerifiedAt != null;
+    }
+
+    public void verifyEmail(Instant verifiedAt) {
+        if (emailVerifiedAt == null) {
+            emailVerifiedAt = verifiedAt;
+        }
+        if (status == UserStatus.PENDING_VERIFICATION) {
+            status = UserStatus.ACTIVE;
+        }
+    }
+
     public UserStatus getStatus() {
         return status;
     }
@@ -105,5 +122,11 @@ public class User {
         this.passwordHash = passwordHash;
         this.displayName = displayName;
         this.status = UserStatus.ACTIVE;
+    }
+
+    public static User pendingVerification(String email, String passwordHash, String displayName) {
+        User user = new User(email, passwordHash, displayName);
+        user.status = UserStatus.PENDING_VERIFICATION;
+        return user;
     }
 }

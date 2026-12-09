@@ -4,12 +4,15 @@ import com.flowforge.backend.identity.config.IdentityProperties;
 import com.flowforge.backend.identity.dto.CsrfTokenResponse;
 import com.flowforge.backend.identity.dto.CurrentUserResponse;
 import com.flowforge.backend.identity.dto.LoginRequest;
+import com.flowforge.backend.identity.dto.EmailVerificationRequest;
+import com.flowforge.backend.identity.dto.ResendVerificationRequest;
 import com.flowforge.backend.identity.dto.RegistrationRequest;
 import com.flowforge.backend.identity.dto.RegistrationResponse;
 import com.flowforge.backend.identity.entity.User;
 import com.flowforge.backend.identity.exception.IdentityException;
 import com.flowforge.backend.identity.service.IdentityPrincipal;
 import com.flowforge.backend.identity.service.IdentityService;
+import com.flowforge.backend.identity.service.LoginThrottleService;
 import com.flowforge.backend.membership.service.MembershipService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -18,6 +21,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -39,6 +43,7 @@ import java.util.List;
 public class IdentityController {
 
     private final IdentityService identityService;
+    private final LoginThrottleService loginThrottleService;
     private final MembershipService membershipService;
     private final IdentityProperties identityProperties;
     private final AuthenticationManager authenticationManager;
@@ -47,12 +52,14 @@ public class IdentityController {
 
     public IdentityController(
             IdentityService identityService,
+            LoginThrottleService loginThrottleService,
             MembershipService membershipService,
             IdentityProperties identityProperties,
             AuthenticationManager authenticationManager,
             SecurityContextRepository securityContextRepository
     ) {
         this.identityService = identityService;
+        this.loginThrottleService = loginThrottleService;
         this.membershipService = membershipService;
         this.identityProperties = identityProperties;
         this.authenticationManager = authenticationManager;
@@ -83,9 +90,21 @@ public class IdentityController {
             HttpServletRequest servletRequest,
             HttpServletResponse servletResponse
     ) {
-        Authentication authentication = authenticationManager.authenticate(
-                UsernamePasswordAuthenticationToken.unauthenticated(request.email(), request.password())
-        );
+        String remoteAddress = servletRequest.getRemoteAddr();
+        if (loginThrottleService.isBlocked(request.email(), remoteAddress)) {
+            throw invalidCredentials();
+        }
+
+        Authentication authentication;
+        try {
+            authentication = authenticationManager.authenticate(
+                    UsernamePasswordAuthenticationToken.unauthenticated(request.email(), request.password())
+            );
+        } catch (AuthenticationException exception) {
+            loginThrottleService.recordFailure(request.email(), remoteAddress);
+            throw invalidCredentials();
+        }
+        loginThrottleService.recordSuccess(request.email(), remoteAddress);
 
         if (servletRequest.getSession(false) != null) {
             servletRequest.changeSessionId();
@@ -97,6 +116,23 @@ public class IdentityController {
         securityContextRepository.saveContext(context, servletRequest, servletResponse);
 
         return toResponse((IdentityPrincipal) authentication.getPrincipal());
+    }
+
+    private static IdentityException invalidCredentials() {
+        return new IdentityException(HttpStatus.UNAUTHORIZED, "INVALID_CREDENTIALS",
+                "The email or password is incorrect.");
+    }
+
+    @PostMapping("/verify-email")
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.NO_CONTENT)
+    public void verifyEmail(@Valid @RequestBody EmailVerificationRequest request) {
+        identityService.verifyEmail(request.token());
+    }
+
+    @PostMapping("/resend-verification")
+    @org.springframework.web.bind.annotation.ResponseStatus(HttpStatus.ACCEPTED)
+    public void resendVerification(@Valid @RequestBody ResendVerificationRequest request) {
+        identityService.requestEmailVerification(request.email());
     }
 
     @PostMapping("/logout")

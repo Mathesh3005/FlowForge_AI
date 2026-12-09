@@ -5,6 +5,7 @@ import com.flowforge.backend.identity.service.IdentityPrincipal;
 import com.flowforge.backend.workflow.dto.WorkflowAiOptimizationRequest;
 import com.flowforge.backend.workflow.dto.WorkflowAiOptimizationResponse;
 import com.flowforge.backend.workflow.service.WorkflowAiOptimizationService;
+import com.flowforge.backend.workflow.service.AiRequestQuotaService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -26,9 +27,12 @@ import static com.flowforge.backend.workflow.service.WorkflowAiGenerationService
 public class WorkflowAiOptimizationController {
 
     private final WorkflowAiOptimizationService optimizationService;
+    private final AiRequestQuotaService requestQuotaService;
 
-    public WorkflowAiOptimizationController(WorkflowAiOptimizationService optimizationService) {
+    public WorkflowAiOptimizationController(WorkflowAiOptimizationService optimizationService,
+                                           AiRequestQuotaService requestQuotaService) {
         this.optimizationService = optimizationService;
+        this.requestQuotaService = requestQuotaService;
     }
 
     @PostMapping("/ai-optimization")
@@ -43,6 +47,8 @@ public class WorkflowAiOptimizationController {
         String correlationId = normalizeCorrelationId(requestedCorrelationId);
         servletRequest.setAttribute(ApiErrors.CORRELATION_ID_ATTRIBUTE, correlationId);
         servletResponse.setHeader("X-Correlation-ID", correlationId);
-        return optimizationService.optimize(principal.getUserId(), tenantId, workflowId, request, correlationId);
+        return requestQuotaService.execute(principal.getUserId(), tenantId,
+                () -> optimizationService.optimize(principal.getUserId(), tenantId, workflowId, request,
+                        correlationId));
     }
 }

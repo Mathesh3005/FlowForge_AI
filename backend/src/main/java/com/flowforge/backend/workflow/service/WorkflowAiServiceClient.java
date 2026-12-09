@@ -28,10 +28,13 @@ public class WorkflowAiServiceClient {
     private static final String OPTIMIZATION_PATH = "/internal/v1/workflows/optimization";
 
     private final WorkflowAiProperties properties;
+    private final WorkflowAiDataProcessingPolicy dataProcessingPolicy;
     private final RestClient restClient;
 
-    public WorkflowAiServiceClient(WorkflowAiProperties properties) {
+    public WorkflowAiServiceClient(WorkflowAiProperties properties,
+                                   WorkflowAiDataProcessingPolicy dataProcessingPolicy) {
         this.properties = properties;
+        this.dataProcessingPolicy = dataProcessingPolicy;
         if (!properties.hasValidBaseUrl()) {
             this.restClient = null;
             return;
@@ -46,6 +49,7 @@ public class WorkflowAiServiceClient {
     }
 
     public String generate(String prompt, String approvalRoleCode, String correlationId) {
+        dataProcessingPolicy.requireExternalProcessingEnabled();
         if (!properties.isConfigured() || restClient == null) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI_SERVICE_NOT_CONFIGURED",
                     "Workflow generation is not available.");
@@ -57,7 +61,8 @@ public class WorkflowAiServiceClient {
                     .contentType(MediaType.APPLICATION_JSON)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + properties.getSharedSecret())
                     .header("X-Correlation-ID", correlationId)
-                    .body(new WorkflowAiServiceRequest(prompt, approvalRoleCode))
+                    .body(new WorkflowAiServiceRequest(dataProcessingPolicy.sanitizeText(prompt),
+                            dataProcessingPolicy.sanitizeText(approvalRoleCode)))
                     .exchange((request, response) -> {
                         int status = response.getStatusCode().value();
                         if (status < 200 || status >= 300) {
@@ -94,6 +99,7 @@ public class WorkflowAiServiceClient {
     }
 
     public String askAssistant(String question, Map<String, Object> workflowContext, String correlationId) {
+        dataProcessingPolicy.requireExternalProcessingEnabled();
         if (!properties.isConfigured() || restClient == null) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI_SERVICE_NOT_CONFIGURED",
                     "Workflow assistance is not available.");
@@ -105,7 +111,8 @@ public class WorkflowAiServiceClient {
                     .contentType(MediaType.APPLICATION_JSON)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + properties.getSharedSecret())
                     .header("X-Correlation-ID", correlationId)
-                    .body(new WorkflowAiAssistantServiceRequest(question, workflowContext))
+                    .body(new WorkflowAiAssistantServiceRequest(dataProcessingPolicy.sanitizeText(question),
+                            dataProcessingPolicy.filterContext(workflowContext)))
                     .exchange((request, response) -> {
                         int status = response.getStatusCode().value();
                         if (status < 200 || status >= 300) {
@@ -142,6 +149,7 @@ public class WorkflowAiServiceClient {
     }
 
     public String explainFailure(String question, Map<String, Object> failureContext, String correlationId) {
+        dataProcessingPolicy.requireExternalProcessingEnabled();
         if (!properties.isConfigured() || restClient == null) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI_SERVICE_NOT_CONFIGURED",
                     "Workflow failure explanations are not available.");
@@ -153,7 +161,8 @@ public class WorkflowAiServiceClient {
                     .contentType(MediaType.APPLICATION_JSON)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + properties.getSharedSecret())
                     .header("X-Correlation-ID", correlationId)
-                    .body(new WorkflowAiFailureExplanationServiceRequest(question, failureContext))
+                    .body(new WorkflowAiFailureExplanationServiceRequest(dataProcessingPolicy.sanitizeText(question),
+                            dataProcessingPolicy.filterContext(failureContext)))
                     .exchange((request, response) -> {
                         int status = response.getStatusCode().value();
                         if (status < 200 || status >= 300) throw mapAssistantStatus(status);
@@ -184,6 +193,7 @@ public class WorkflowAiServiceClient {
     }
 
     public String optimizeWorkflow(String question, Map<String, Object> analyticsContext, String correlationId) {
+        dataProcessingPolicy.requireExternalProcessingEnabled();
         if (!properties.isConfigured() || restClient == null) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "AI_SERVICE_NOT_CONFIGURED",
                     "Workflow optimization is not available.");
@@ -195,7 +205,8 @@ public class WorkflowAiServiceClient {
                     .contentType(MediaType.APPLICATION_JSON)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + properties.getSharedSecret())
                     .header("X-Correlation-ID", correlationId)
-                    .body(new WorkflowAiOptimizationServiceRequest(question, analyticsContext))
+                    .body(new WorkflowAiOptimizationServiceRequest(dataProcessingPolicy.sanitizeText(question),
+                            dataProcessingPolicy.filterContext(analyticsContext)))
                     .exchange((request, response) -> {
                         int status = response.getStatusCode().value();
                         if (status < 200 || status >= 300) throw mapAssistantStatus(status);

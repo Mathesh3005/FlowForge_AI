@@ -55,17 +55,18 @@ public class WorkflowInstanceService {
 
     public StartResult start(UUID userId, UUID tenantId, String idempotencyKey, StartWorkflowRequest request) {
         TenantMembership requester = requirePermission(userId, tenantId, "WORKFLOW_EXECUTE");
+        boolean canReadPayload = rbacService.hasPermission(userId, tenantId, "WORKFLOW_RUN_PAYLOAD_READ");
         String key = normalizeIdempotencyKey(idempotencyKey);
         WorkflowInstance existing = findExisting(tenantId, requester.getId(), key);
         if (existing != null) {
             requireSameRequest(existing, request);
-            return new StartResult(toDetail(existing), false);
+            return new StartResult(toDetail(existing, canReadPayload), false);
         }
 
         try {
             WorkflowInstanceCreationService.CreationResult result = creationService.create(tenantId, request.workflowId(), requester.getId(), key,
                     request);
-            return new StartResult(toDetail(result.instance()), result.created());
+            return new StartResult(toDetail(result.instance(), canReadPayload), result.created());
         } catch (DataIntegrityViolationException exception) {
             WorkflowInstance concurrent = findExisting(tenantId, requester.getId(), key);
             if (concurrent == null) {
@@ -73,21 +74,23 @@ public class WorkflowInstanceService {
                         "The workflow could not be started with these details.", exception);
             }
             requireSameRequest(concurrent, request);
-            return new StartResult(toDetail(concurrent), false);
+            return new StartResult(toDetail(concurrent, canReadPayload), false);
         }
     }
 
     @Transactional(readOnly = true)
     public WorkflowInstanceDetailResponse get(UUID userId, UUID tenantId, UUID instanceId) {
         requirePermission(userId, tenantId, "WORKFLOW_RUN_READ");
+        boolean canReadPayload = rbacService.hasPermission(userId, tenantId, "WORKFLOW_RUN_PAYLOAD_READ");
         WorkflowInstance instance = instanceRepository.findByTenantIdAndId(tenantId, instanceId)
                 .orElseThrow(WorkflowInstanceService::notFound);
-        return toDetail(instance);
+        return toDetail(instance, canReadPayload);
     }
 
     @Transactional
     public WorkflowInstanceDetailResponse cancel(UUID userId, UUID tenantId, UUID instanceId) {
         requirePermission(userId, tenantId, "WORKFLOW_RUN_CANCEL");
+        boolean canReadPayload = rbacService.hasPermission(userId, tenantId, "WORKFLOW_RUN_PAYLOAD_READ");
         WorkflowInstance instance = instanceRepository.findForUpdate(tenantId, instanceId)
                 .orElseThrow(WorkflowInstanceService::notFound);
         Instant now = Instant.now();
@@ -112,7 +115,7 @@ public class WorkflowInstanceService {
                     step.cancel(now);
                 });
         instanceRepository.save(instance);
-        return toDetail(instance);
+        return toDetail(instance, canReadPayload);
     }
 
     @Transactional(readOnly = true)
@@ -156,11 +159,12 @@ public class WorkflowInstanceService {
         return key;
     }
 
-    private static WorkflowInstanceDetailResponse toDetail(WorkflowInstance instance) {
+    private static WorkflowInstanceDetailResponse toDetail(WorkflowInstance instance, boolean includePayload) {
         return new WorkflowInstanceDetailResponse(instance.getId(), instance.getTenantId(),
-                instance.getWorkflowDefinitionId(), instance.getWorkflowVersionId(),
-                instance.getRequestedByMembershipId(), instance.getStatus(), instance.getInputData(),
-                instance.getContextData(), instance.getOutputData(), instance.getCorrelationId(),
+                instance.getWorkflowDefinitionId(), instance.getWorkflowVersionId(), instance.getRequestedByMembershipId(),
+                instance.getStatus(), includePayload ? instance.getInputData() : null,
+                includePayload ? instance.getContextData() : null,
+                includePayload ? instance.getOutputData() : null, instance.getCorrelationId(),
                 instance.getStartedAt(), instance.getCompletedAt(), instance.getCreatedAt(), instance.getUpdatedAt());
     }
 

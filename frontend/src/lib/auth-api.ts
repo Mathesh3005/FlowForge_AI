@@ -66,6 +66,14 @@ export async function register(
   return response.data;
 }
 
+export async function verifyEmail(token: string): Promise<void> {
+  await apiClient.post("/auth/verify-email", { token });
+}
+
+export async function resendVerification(email: string): Promise<void> {
+  await apiClient.post("/auth/resend-verification", { email });
+}
+
 export async function logout(): Promise<void> {
   await apiClient.post("/auth/logout");
   clearCsrfToken();

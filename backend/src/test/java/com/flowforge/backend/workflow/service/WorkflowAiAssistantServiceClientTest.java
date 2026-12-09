@@ -1,10 +1,12 @@
 package com.flowforge.backend.workflow.service;
 
 import com.sun.net.httpserver.HttpServer;
+import com.flowforge.backend.workflow.config.WorkflowAiDataProcessingProperties;
 import com.flowforge.backend.workflow.config.WorkflowAiProperties;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -53,7 +55,10 @@ class WorkflowAiAssistantServiceClientTest {
         WorkflowAiProperties properties = new WorkflowAiProperties();
         properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
         properties.setSharedSecret("s".repeat(32));
-        WorkflowAiServiceClient client = new WorkflowAiServiceClient(properties);
+        WorkflowAiDataProcessingProperties dataProperties = new WorkflowAiDataProcessingProperties();
+        dataProperties.setEnabled(true);
+        WorkflowAiServiceClient client = new WorkflowAiServiceClient(properties,
+                new WorkflowAiDataProcessingPolicy(dataProperties, new ObjectMapper()));
 
         assertEquals("{}", client.askAssistant("synthetic question", Map.of("steps", java.util.List.of()),
                 CORRELATION_ID));

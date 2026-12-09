@@ -1,6 +1,7 @@
 package com.flowforge.backend.workflow.service;
 
 import com.flowforge.backend.common.exception.ApiException;
+import com.flowforge.backend.workflow.config.WorkflowInputLimitsProperties;
 import com.flowforge.backend.workflow.dto.StartWorkflowRequest;
 import com.flowforge.backend.workflow.entity.StepExecution;
 import com.flowforge.backend.workflow.entity.WorkflowDefinition;
@@ -32,17 +33,20 @@ public class WorkflowInstanceCreationService {
     private final WorkflowStepRepository stepRepository;
     private final WorkflowInstanceRepository instanceRepository;
     private final StepExecutionRepository stepExecutionRepository;
+    private final WorkflowInputLimitsProperties inputLimits;
 
     public WorkflowInstanceCreationService(WorkflowDefinitionRepository definitionRepository,
                                            WorkflowVersionRepository versionRepository,
                                            WorkflowStepRepository stepRepository,
                                            WorkflowInstanceRepository instanceRepository,
-                                           StepExecutionRepository stepExecutionRepository) {
+                                           StepExecutionRepository stepExecutionRepository,
+                                           WorkflowInputLimitsProperties inputLimits) {
         this.definitionRepository = definitionRepository;
         this.versionRepository = versionRepository;
         this.stepRepository = stepRepository;
         this.instanceRepository = instanceRepository;
         this.stepExecutionRepository = stepExecutionRepository;
+        this.inputLimits = inputLimits;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -72,7 +76,7 @@ public class WorkflowInstanceCreationService {
                 .filter(published -> published.getStatus() == WorkflowVersionStatus.PUBLISHED)
                 .orElseThrow(() -> conflict("PUBLISHED_VERSION_REQUIRED",
                         "The workflow does not have an executable published version."));
-        WorkflowInputValidator.validateInput(version.getInputSchema(), request.inputData());
+        WorkflowInputValidator.validateInput(version.getInputSchema(), request.inputData(), inputLimits);
 
         List<WorkflowStep> startSteps = stepRepository.findStartSteps(tenantId, version.getId());
         if (startSteps.size() != 1) {

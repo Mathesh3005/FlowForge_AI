@@ -1,6 +1,7 @@
 package com.flowforge.backend.workflow.service;
 
 import com.flowforge.backend.common.exception.ApiException;
+import com.flowforge.backend.workflow.config.WorkflowInputLimitsProperties;
 import org.springframework.http.HttpStatus;
 
 import java.util.List;
@@ -53,10 +54,16 @@ public final class WorkflowInputValidator {
     }
 
     public static void validateInput(Map<String, Object> schema, Map<String, Object> input) {
+        validateInput(schema, input, new WorkflowInputLimitsProperties());
+    }
+
+    public static void validateInput(Map<String, Object> schema, Map<String, Object> input,
+                                     WorkflowInputLimitsProperties limits) {
         validateSchema(schema);
         if (input == null) {
             throw invalidInput("Workflow input must be a JSON object.");
         }
+        validateStructure(input, 1, new int[1], limits);
 
         Map<?, ?> properties = schema.get("properties") instanceof Map<?, ?> value ? value : Map.of();
         if (schema.get("required") instanceof List<?> required) {
@@ -80,6 +87,40 @@ public final class WorkflowInputValidator {
             if (!matches(type, entry.getValue())) {
                 throw invalidInput("A workflow input field has an invalid type.");
             }
+        }
+    }
+
+    private static void validateStructure(Object value, int depth, int[] keyCount,
+                                           WorkflowInputLimitsProperties limits) {
+        if (value instanceof Map<?, ?> object) {
+            if (depth > limits.getMaxDepth()) {
+                throw invalidInput("Workflow input exceeds the allowed structure limits.");
+            }
+            if (object.size() > limits.getMaxCollectionSize()) {
+                throw invalidInput("Workflow input exceeds the allowed structure limits.");
+            }
+            keyCount[0] += object.size();
+            if (keyCount[0] > limits.getMaxKeys()) {
+                throw invalidInput("Workflow input exceeds the allowed structure limits.");
+            }
+            for (Map.Entry<?, ?> entry : object.entrySet()) {
+                if (!(entry.getKey() instanceof String key) || key.length() > limits.getMaxStringLength()) {
+                    throw invalidInput("Workflow input exceeds the allowed structure limits.");
+                }
+                validateStructure(entry.getValue(), depth + 1, keyCount, limits);
+            }
+        } else if (value instanceof List<?> list) {
+            if (depth > limits.getMaxDepth()) {
+                throw invalidInput("Workflow input exceeds the allowed structure limits.");
+            }
+            if (list.size() > limits.getMaxCollectionSize()) {
+                throw invalidInput("Workflow input exceeds the allowed structure limits.");
+            }
+            for (Object item : list) {
+                validateStructure(item, depth + 1, keyCount, limits);
+            }
+        } else if (value instanceof String text && text.length() > limits.getMaxStringLength()) {
+            throw invalidInput("Workflow input exceeds the allowed structure limits.");
         }
     }
 

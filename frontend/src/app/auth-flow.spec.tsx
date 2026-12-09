@@ -488,7 +488,7 @@ describe("registration", () => {
     );
   });
 
-  it("creates an account using the documented request and response without signing in", async () => {
+  it("requires email verification after registration without signing in", async () => {
     mockBackend((request) => {
       if (request.method === "GET" && request.path === "/auth/me") {
         return unauthorizedResponse();
@@ -502,7 +502,7 @@ describe("registration", () => {
           data: {
             userId: currentUser.id,
             email: currentUser.email,
-            status: "ACTIVE",
+            status: "PENDING_VERIFICATION",
           },
         };
       }
@@ -516,7 +516,7 @@ describe("registration", () => {
     await user.type(screen.getByLabelText("Password"), "correct-horse-battery");
     await user.click(screen.getByRole("button", { name: "Create account" }));
 
-    expect(await screen.findByRole("heading", { name: "Account created" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Check your email" })).toBeVisible();
     const registrationRequest = requests.find(
       (request) =>
         request.method === "POST" && request.path === "/auth/register",

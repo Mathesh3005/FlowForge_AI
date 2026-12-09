@@ -5,6 +5,7 @@ import com.flowforge.backend.identity.service.IdentityPrincipal;
 import com.flowforge.backend.workflow.dto.WorkflowAiGenerationRequest;
 import com.flowforge.backend.workflow.dto.WorkflowVersionResponse;
 import com.flowforge.backend.workflow.service.WorkflowAiGenerationService;
+import com.flowforge.backend.workflow.service.AiRequestQuotaService;
 import jakarta.validation.Valid;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -26,9 +27,11 @@ import java.util.UUID;
 public class WorkflowAiController {
 
     private final WorkflowAiGenerationService generationService;
+    private final AiRequestQuotaService requestQuotaService;
 
-    public WorkflowAiController(WorkflowAiGenerationService generationService) {
+    public WorkflowAiController(WorkflowAiGenerationService generationService, AiRequestQuotaService requestQuotaService) {
         this.generationService = generationService;
+        this.requestQuotaService = requestQuotaService;
     }
 
     @PostMapping("/{workflowId}/ai-drafts")
@@ -43,7 +46,8 @@ public class WorkflowAiController {
         String normalizedCorrelationId = WorkflowAiGenerationService.normalizeCorrelationId(correlationId);
         servletRequest.setAttribute(ApiErrors.CORRELATION_ID_ATTRIBUTE, normalizedCorrelationId);
         servletResponse.setHeader("X-Correlation-ID", normalizedCorrelationId);
-        return generationService.generate(principal.getUserId(), tenantId, workflowId, request,
-                normalizedCorrelationId);
+        return requestQuotaService.execute(principal.getUserId(), tenantId,
+                () -> generationService.generate(principal.getUserId(), tenantId, workflowId, request,
+                        normalizedCorrelationId));
     }
 }

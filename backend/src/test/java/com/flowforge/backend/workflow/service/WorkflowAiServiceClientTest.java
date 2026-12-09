@@ -1,6 +1,7 @@
 package com.flowforge.backend.workflow.service;
 
 import com.flowforge.backend.common.exception.ApiException;
+import com.flowforge.backend.workflow.config.WorkflowAiDataProcessingProperties;
 import com.flowforge.backend.workflow.config.WorkflowAiProperties;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -10,10 +11,13 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -31,16 +35,18 @@ class WorkflowAiServiceClientTest {
     private String correlationHeader;
     private String cookieHeader;
     private String requestBody;
+    private final Map<String, String> requestBodies = new ConcurrentHashMap<>();
 
     @BeforeEach
     void startServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/internal/v1/workflows/generate", exchange -> {
+        server.createContext("/internal/v1/workflows", exchange -> {
             requestCount.incrementAndGet();
             authorizationHeader = exchange.getRequestHeaders().getFirst("Authorization");
             correlationHeader = exchange.getRequestHeaders().getFirst("X-Correlation-ID");
             cookieHeader = exchange.getRequestHeaders().getFirst("Cookie");
             requestBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            requestBodies.put(exchange.getRequestURI().getPath(), requestBody);
             if (responseDelayMs > 0) {
                 try {
                     Thread.sleep(responseDelayMs);
@@ -73,7 +79,60 @@ class WorkflowAiServiceClientTest {
         assertTrue(requestBody.contains("\"prompt\":\"synthetic prompt\""));
         assertTrue(requestBody.contains("\"approvalRoleCode\":\"MANAGER\""));
         assertFalse(requestBody.contains("tenantId"));
-        assertEquals(null, cookieHeader);
+        assertNull(cookieHeader);
+    }
+
+    @Test
+    void doesNotTransmitSensitiveFieldsOrTextToAnyWorkflowAiEndpoint() {
+        WorkflowAiServiceClient client = client(properties());
+        Map<String, Object> workflowContext = Map.of(
+                "safeLabel", "keep this workflow step",
+                "contactEmail", "owner@example.invalid",
+                "configuration", Map.of("key", "status", "value", "CONFIDENTIAL_CONFIG_SENTINEL"));
+        Map<String, Object> failureContext = Map.of(
+                "status", "FAILED",
+                "errorMessage", "Bearer PRIVATE_TOKEN_SENTINEL owner@example.invalid");
+        Map<String, Object> analyticsContext = Map.of("analytics", Map.of(
+                "sampleCount", 3,
+                "workflowId", "PRIVATE_WORKFLOW_ID_SENTINEL",
+                "stepName", "owner@example.invalid"));
+
+        client.generate("owner@example.invalid password=PRIVATE_PASSWORD_SENTINEL", "MANAGER", CORRELATION_ID);
+        client.askAssistant("Contact owner@example.invalid", workflowContext, CORRELATION_ID);
+        client.explainFailure("token=PRIVATE_TOKEN_SENTINEL", failureContext, CORRELATION_ID);
+        client.optimizeWorkflow("Email owner@example.invalid", analyticsContext, CORRELATION_ID);
+
+        assertEquals(4, requestBodies.size());
+        assertTrue(requestBodies.values().stream().allMatch(body ->
+                !body.contains("owner@example.invalid")
+                        && !body.contains("PRIVATE_PASSWORD_SENTINEL")
+                        && !body.contains("PRIVATE_TOKEN_SENTINEL")
+                        && !body.contains("CONFIDENTIAL_CONFIG_SENTINEL")
+                        && !body.contains("PRIVATE_WORKFLOW_ID_SENTINEL")));
+        assertTrue(requestBodies.get("/internal/v1/workflows/assistant").contains("keep this workflow step"));
+    }
+
+    @Test
+    void externalProcessingIsDisabledByDefaultAndPreventsEveryProviderRequest() {
+        WorkflowAiDataProcessingProperties dataProperties = new WorkflowAiDataProcessingProperties();
+        WorkflowAiDataProcessingPolicy policy = new WorkflowAiDataProcessingPolicy(dataProperties,
+                new tools.jackson.databind.ObjectMapper());
+        WorkflowAiServiceClient client = new WorkflowAiServiceClient(properties(), policy);
+
+        ApiException generation = assertThrows(ApiException.class,
+                () -> client.generate("synthetic prompt", null, CORRELATION_ID));
+        ApiException assistant = assertThrows(ApiException.class,
+                () -> client.askAssistant("synthetic question", Map.of(), CORRELATION_ID));
+        ApiException failure = assertThrows(ApiException.class,
+                () -> client.explainFailure("synthetic question", Map.of(), CORRELATION_ID));
+        ApiException optimization = assertThrows(ApiException.class,
+                () -> client.optimizeWorkflow("synthetic question", Map.of(), CORRELATION_ID));
+
+        assertEquals("AI_DATA_PROCESSING_DISABLED", generation.getCode());
+        assertEquals("AI_DATA_PROCESSING_DISABLED", assistant.getCode());
+        assertEquals("AI_DATA_PROCESSING_DISABLED", failure.getCode());
+        assertEquals("AI_DATA_PROCESSING_DISABLED", optimization.getCode());
+        assertEquals(0, requestCount.get());
     }
 
     @Test
@@ -165,7 +224,10 @@ class WorkflowAiServiceClientTest {
     }
 
     private WorkflowAiServiceClient client(WorkflowAiProperties properties) {
-        return new WorkflowAiServiceClient(properties);
+        WorkflowAiDataProcessingProperties dataProperties = new WorkflowAiDataProcessingProperties();
+        dataProperties.setEnabled(true);
+        return new WorkflowAiServiceClient(properties, new WorkflowAiDataProcessingPolicy(dataProperties,
+                new tools.jackson.databind.ObjectMapper()));
     }
 
     private WorkflowAiProperties properties() {

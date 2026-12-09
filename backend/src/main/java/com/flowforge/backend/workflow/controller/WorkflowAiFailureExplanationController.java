@@ -5,6 +5,7 @@ import com.flowforge.backend.identity.service.IdentityPrincipal;
 import com.flowforge.backend.workflow.dto.WorkflowAiFailureExplanationRequest;
 import com.flowforge.backend.workflow.dto.WorkflowAiFailureExplanationResponse;
 import com.flowforge.backend.workflow.service.WorkflowAiFailureExplanationService;
+import com.flowforge.backend.workflow.service.AiRequestQuotaService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -26,9 +27,12 @@ import static com.flowforge.backend.workflow.service.WorkflowAiGenerationService
 public class WorkflowAiFailureExplanationController {
 
     private final WorkflowAiFailureExplanationService explanationService;
+    private final AiRequestQuotaService requestQuotaService;
 
-    public WorkflowAiFailureExplanationController(WorkflowAiFailureExplanationService explanationService) {
+    public WorkflowAiFailureExplanationController(WorkflowAiFailureExplanationService explanationService,
+                                                  AiRequestQuotaService requestQuotaService) {
         this.explanationService = explanationService;
+        this.requestQuotaService = requestQuotaService;
     }
 
     @PostMapping("/{instanceId}/ai-failure-explanation")
@@ -44,6 +48,7 @@ public class WorkflowAiFailureExplanationController {
         String correlationId = normalizeCorrelationId(requestedCorrelationId);
         servletRequest.setAttribute(ApiErrors.CORRELATION_ID_ATTRIBUTE, correlationId);
         servletResponse.setHeader("X-Correlation-ID", correlationId);
-        return explanationService.explain(principal.getUserId(), tenantId, instanceId, request, correlationId);
+        return requestQuotaService.execute(principal.getUserId(), tenantId,
+                () -> explanationService.explain(principal.getUserId(), tenantId, instanceId, request, correlationId));
     }
 }

@@ -2,7 +2,12 @@ package com.flowforge.backend.tenant;
 
 import com.flowforge.backend.integration.AuthenticatedApiIntegrationTest;
 import com.flowforge.backend.membership.entity.MembershipStatus;
+import com.flowforge.backend.membership.entity.TenantMembership;
 import com.flowforge.backend.membership.repository.MembershipRepository;
+import com.flowforge.backend.membership.service.MembershipService;
+import com.flowforge.backend.identity.entity.User;
+import com.flowforge.backend.identity.repository.UserRepository;
+import com.flowforge.backend.common.exception.ApiException;
 import org.junit.jupiter.api.Test;
 import org.hamcrest.Matchers;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,6 +19,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -29,6 +35,37 @@ class TenantMembershipRbacIntegrationTest extends AuthenticatedApiIntegrationTes
 
     @Autowired
     private MembershipRepository membershipRepository;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private MembershipService membershipService;
+
+    @Test
+    void unverifiedAccountCannotBeInvitedOrAcceptAnExistingInvitation() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        User unverifiedUser = userRepository.saveAndFlush(User.pendingVerification(
+                "unverified-" + UUID.randomUUID() + "@example.com", "unused-password-hash", "Unverified User"));
+
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/memberships/invitations", tenantId)
+                        .session(owner.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(
+                                new com.flowforge.backend.membership.dto.InviteMembershipRequest(unverifiedUser.getEmail()))))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("USER_NOT_FOUND"));
+
+        TenantMembership preexistingInvitation = membershipRepository.saveAndFlush(
+                new TenantMembership(tenantId, unverifiedUser.getId(), MembershipStatus.INVITED));
+        ApiException exception = assertThrows(ApiException.class,
+                () -> membershipService.accept(unverifiedUser.getId(), tenantId, preexistingInvitation.getId()));
+        assertEquals(org.springframework.http.HttpStatus.FORBIDDEN, exception.getStatus());
+        assertEquals("EMAIL_NOT_VERIFIED", exception.getCode());
+        assertEquals(MembershipStatus.INVITED,
+                membershipRepository.findById(preexistingInvitation.getId()).orElseThrow().getStatus());
+    }
 
     @Test
     void createsUpdatesListsAndProtectsTenantOwnershipAndLifecycle() throws Exception {

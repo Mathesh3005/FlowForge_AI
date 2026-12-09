@@ -3,6 +3,7 @@ package com.flowforge.backend.identity.service;
 import com.flowforge.backend.identity.entity.User;
 import com.flowforge.backend.identity.exception.IdentityException;
 import com.flowforge.backend.identity.repository.UserRepository;
+import com.flowforge.backend.identity.entity.UserStatus;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -20,16 +21,19 @@ public class IdentityService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
+    private final EmailVerificationService emailVerificationService;
 
     private static final Pattern EMAIL_PATTERN =
             Pattern.compile("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
 
     public IdentityService(
             UserRepository userRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            EmailVerificationService emailVerificationService
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
+        this.emailVerificationService = emailVerificationService;
     }
 
     @Transactional
@@ -54,14 +58,14 @@ public class IdentityService {
 
         String passwordHash = passwordEncoder.encode(rawPassword);
 
-        User user = new User(
+        User user = User.pendingVerification(
                 normalizedEmail,
                 passwordHash,
                 normalizedName
         );
 
         try {
-            return userRepository.saveAndFlush(user);
+            user = userRepository.saveAndFlush(user);
         } catch (DataIntegrityViolationException exception) {
             throw new IdentityException(
                     HttpStatus.CONFLICT,
@@ -70,6 +74,22 @@ public class IdentityService {
                     exception
             );
         }
+        emailVerificationService.issue(user);
+        return user;
+    }
+
+    @Transactional
+    public void requestEmailVerification(String email) {
+        String normalizedEmail = normalizeEmail(email);
+        userRepository.findByEmail(normalizedEmail)
+                .filter(user -> !user.isEmailVerified())
+                .filter(user -> user.getStatus() == UserStatus.PENDING_VERIFICATION
+                        || user.getStatus() == UserStatus.ACTIVE)
+                .ifPresent(emailVerificationService::issue);
+    }
+
+    public void verifyEmail(String token) {
+        emailVerificationService.verify(token);
     }
 
     @Transactional(readOnly = true)

@@ -64,11 +64,11 @@ export function RegistrationPage() {
               size={32}
             />
             <h1 className="mt-4 text-xl font-semibold text-slate-900">
-              Account created
+              Check your email
             </h1>
             <p className="mt-2 text-sm text-slate-600">
-              Your account for {registration.email} is ready. Sign in to
-              continue.
+              We sent a verification link to {registration.email}. Verify your
+              email address before signing in.
             </p>
             <Link
               className="mt-6 inline-flex min-h-10 w-full items-center justify-center rounded-control bg-brand-600 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"

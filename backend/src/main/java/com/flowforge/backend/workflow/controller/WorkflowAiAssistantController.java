@@ -5,6 +5,7 @@ import com.flowforge.backend.identity.service.IdentityPrincipal;
 import com.flowforge.backend.workflow.dto.WorkflowAiAssistantRequest;
 import com.flowforge.backend.workflow.dto.WorkflowAiAssistantResponse;
 import com.flowforge.backend.workflow.service.WorkflowAiAssistantService;
+import com.flowforge.backend.workflow.service.AiRequestQuotaService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
@@ -26,9 +27,12 @@ import static com.flowforge.backend.workflow.service.WorkflowAiGenerationService
 public class WorkflowAiAssistantController {
 
     private final WorkflowAiAssistantService assistantService;
+    private final AiRequestQuotaService requestQuotaService;
 
-    public WorkflowAiAssistantController(WorkflowAiAssistantService assistantService) {
+    public WorkflowAiAssistantController(WorkflowAiAssistantService assistantService,
+                                         AiRequestQuotaService requestQuotaService) {
         this.assistantService = assistantService;
+        this.requestQuotaService = requestQuotaService;
     }
 
     @PostMapping("/{workflowId}/ai-assistant/messages")
@@ -43,6 +47,7 @@ public class WorkflowAiAssistantController {
         String correlationId = normalizeCorrelationId(requestedCorrelationId);
         servletRequest.setAttribute(ApiErrors.CORRELATION_ID_ATTRIBUTE, correlationId);
         servletResponse.setHeader("X-Correlation-ID", correlationId);
-        return assistantService.answer(principal.getUserId(), tenantId, workflowId, request, correlationId);
+        return requestQuotaService.execute(principal.getUserId(), tenantId,
+                () -> assistantService.answer(principal.getUserId(), tenantId, workflowId, request, correlationId));
     }
 }

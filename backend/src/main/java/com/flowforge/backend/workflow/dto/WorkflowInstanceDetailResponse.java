@@ -1,5 +1,6 @@
 package com.flowforge.backend.workflow.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.flowforge.backend.workflow.entity.WorkflowInstanceStatus;
 
 import java.time.Instant;
@@ -10,13 +11,17 @@ import java.util.UUID;
 
 public record WorkflowInstanceDetailResponse(UUID id, UUID tenantId, UUID workflowId, UUID workflowVersionId,
                                              UUID requestedByMembershipId, WorkflowInstanceStatus status,
-                                             Map<String, Object> inputData, Map<String, Object> contextData,
+                                             @JsonInclude(JsonInclude.Include.NON_NULL)
+                                             Map<String, Object> inputData,
+                                             @JsonInclude(JsonInclude.Include.NON_NULL)
+                                             Map<String, Object> contextData,
+                                             @JsonInclude(JsonInclude.Include.NON_NULL)
                                              Map<String, Object> outputData, UUID correlationId,
                                              Instant startedAt, Instant completedAt, Instant createdAt,
                                              Instant updatedAt) {
     public WorkflowInstanceDetailResponse {
-        inputData = immutableObject(inputData);
-        contextData = immutableObject(contextData);
+        inputData = inputData == null ? null : immutableObject(inputData);
+        contextData = contextData == null ? null : immutableObject(contextData);
         outputData = outputData == null ? null : immutableObject(outputData);
     }
 

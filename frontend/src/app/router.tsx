@@ -3,6 +3,7 @@ import { RequireAuth } from "./RequireAuth";
 import { AppLayout } from "../layout/AppLayout";
 import { DashboardPage } from "../pages/DashboardPage";
 import { EmployeesPage } from "../pages/EmployeesPage";
+import { EmailVerificationPage } from "../pages/EmailVerificationPage";
 import { ExecutionDetailsPage } from "../pages/ExecutionDetailsPage";
 import { ExecutionsPage } from "../pages/ExecutionsPage";
 import { ApprovalDetailsPage } from "../pages/ApprovalDetailsPage";
@@ -24,6 +25,10 @@ export const router = createBrowserRouter([
   {
     path: "/register",
     element: <RegistrationPage />,
+  },
+  {
+    path: "/verify-email",
+    element: <EmailVerificationPage />,
   },
   {
     path: "/",

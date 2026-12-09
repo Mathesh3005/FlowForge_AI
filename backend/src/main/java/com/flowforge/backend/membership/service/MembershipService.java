@@ -53,7 +53,8 @@ public class MembershipService {
         TenantMembership actor = tenantAccessService.requireActiveTenantMembership(actorUserId, tenantId);
         rbacService.requirePermission(actorUserId, tenantId, "MEMBERSHIP_MANAGE");
         String email = request.email().trim().toLowerCase(Locale.ROOT);
-        User user = userRepository.findByEmail(email).filter(candidate -> candidate.getStatus() == UserStatus.ACTIVE)
+        User user = userRepository.findByEmail(email).filter(candidate -> candidate.getStatus() == UserStatus.ACTIVE
+                        && candidate.isEmailVerified())
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "USER_NOT_FOUND",
                         "An active registered user with that email was not found."));
         if (membershipRepository.findByTenantIdAndUserId(tenantId, user.getId()).isPresent()) {
@@ -87,8 +88,13 @@ public class MembershipService {
             throw new ApiException(HttpStatus.CONFLICT, "INVALID_MEMBERSHIP_STATUS",
                     "Only an invited membership can be accepted.");
         }
+        User user = userRepository.findByIdForUpdate(userId).orElseThrow(MembershipService::notFound);
+        if (user.getStatus() != UserStatus.ACTIVE || !user.isEmailVerified()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "EMAIL_NOT_VERIFIED",
+                    "Verify your email address before accepting a tenant invitation.");
+        }
         membership.accept();
-        return toResponse(membershipRepository.save(membership), userRepository.findById(userId).orElseThrow());
+        return toResponse(membershipRepository.save(membership), user);
     }
 
     @Transactional(readOnly = true)
