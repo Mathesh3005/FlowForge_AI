@@ -1,5 +1,7 @@
 package com.flowforge.backend.membership.service;
 
+import com.flowforge.backend.audit.service.AuditEventService;
+
 import com.flowforge.backend.common.dto.PageResponse;
 import com.flowforge.backend.common.exception.ApiException;
 import com.flowforge.backend.common.tenant.TenantAccessService;
@@ -11,12 +13,15 @@ import com.flowforge.backend.membership.dto.InviteMembershipRequest;
 import com.flowforge.backend.membership.dto.MembershipResponse;
 import com.flowforge.backend.membership.entity.MembershipStatus;
 import com.flowforge.backend.membership.entity.TenantMembership;
+import com.flowforge.backend.membership.repository.CurrentUserMembershipProjection;
+import com.flowforge.backend.membership.repository.MembershipListProjection;
 import com.flowforge.backend.membership.repository.MembershipRepository;
 import com.flowforge.backend.rbac.repository.MembershipRoleRepository;
 import com.flowforge.backend.rbac.service.RbacService;
 import com.flowforge.backend.tenant.repository.TenantRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
@@ -25,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Locale;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -36,16 +42,19 @@ public class MembershipService {
     private final UserRepository userRepository;
     private final TenantRepository tenantRepository;
     private final RbacService rbacService;
+    private final AuditEventService auditEventService;
 
     public MembershipService(TenantAccessService tenantAccessService, MembershipRepository membershipRepository,
                              MembershipRoleRepository membershipRoleRepository, UserRepository userRepository,
-                             TenantRepository tenantRepository, RbacService rbacService) {
+                             TenantRepository tenantRepository, RbacService rbacService,
+                             AuditEventService auditEventService) {
         this.tenantAccessService = tenantAccessService;
         this.membershipRepository = membershipRepository;
         this.membershipRoleRepository = membershipRoleRepository;
         this.userRepository = userRepository;
         this.tenantRepository = tenantRepository;
         this.rbacService = rbacService;
+        this.auditEventService = auditEventService;
     }
 
     @Transactional
@@ -65,6 +74,8 @@ public class MembershipService {
             TenantMembership membership = membershipRepository.saveAndFlush(
                     new TenantMembership(tenantId, user.getId(), MembershipStatus.INVITED));
             rbacService.assignDefaultEmployeeRole(tenantId, membership.getId(), actor.getId());
+            auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "MEMBERSHIP_INVITED",
+                    "TENANT_MEMBERSHIP", membership.getId(), Map.of("membershipStatus", MembershipStatus.INVITED.name()));
             return toResponse(membership, user);
         } catch (DataIntegrityViolationException exception) {
             throw new ApiException(HttpStatus.CONFLICT, "MEMBERSHIP_ALREADY_EXISTS",
@@ -94,16 +105,23 @@ public class MembershipService {
                     "Verify your email address before accepting a tenant invitation.");
         }
         membership.accept();
-        return toResponse(membershipRepository.save(membership), user);
+        TenantMembership acceptedMembership = membershipRepository.save(membership);
+        auditEventService.recordUserEvent(tenantId, userId, acceptedMembership.getId(), "INVITATION_ACCEPTED",
+                "TENANT_MEMBERSHIP", acceptedMembership.getId(), Map.of("membershipStatus", MembershipStatus.ACTIVE.name()));
+        return toResponse(acceptedMembership, user);
     }
 
     @Transactional(readOnly = true)
     public PageResponse<MembershipResponse> list(UUID actorUserId, UUID tenantId, int page, int size) {
         validatePage(page, size);
         rbacService.requirePermission(actorUserId, tenantId, "MEMBERSHIP_READ");
-        return PageResponse.from(membershipRepository.findByTenantId(tenantId,
-                        PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "createdAt")))
-                .map(this::toResponse));
+        var membershipPage = membershipRepository.findPageWithUserByTenantId(tenantId,
+                PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "createdAt")));
+        List<UUID> membershipIds = membershipPage.getContent().stream().map(MembershipListProjection::getId).toList();
+        Map<UUID, List<String>> rolesByMembership = membershipIds.isEmpty() ? Map.of()
+                : rbacService.roleCodesForTenantMemberships(tenantId, membershipIds);
+        return PageResponse.from(membershipPage.map(membership -> toResponse(membership,
+                rolesByMembership.getOrDefault(membership.getId(), List.of()))));
     }
 
     @Transactional(readOnly = true)
@@ -120,7 +138,8 @@ public class MembershipService {
     @Transactional
     public MembershipResponse updateStatus(UUID actorUserId, UUID tenantId, UUID membershipId,
                                            MembershipStatus requestedStatus) {
-        rbacService.requirePermission(actorUserId, tenantId, "MEMBERSHIP_MANAGE");
+        tenantAccessService.lockTenantForMembershipMutation(tenantId);
+        TenantMembership actor = rbacService.requirePermission(actorUserId, tenantId, "MEMBERSHIP_MANAGE");
         if (requestedStatus == MembershipStatus.INVITED) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_MEMBERSHIP_STATUS",
                     "Invitations can only be created through the invitation endpoint.");
@@ -140,7 +159,11 @@ public class MembershipService {
                     "The last active tenant administrator cannot be suspended or removed.");
         }
         target.setStatus(requestedStatus);
-        return toResponse(membershipRepository.save(target), userRepository.findById(target.getUserId()).orElseThrow());
+        TenantMembership updatedMembership = membershipRepository.save(target);
+        auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "MEMBERSHIP_STATUS_CHANGED",
+                "TENANT_MEMBERSHIP", membershipId,
+                Map.of("previousStatus", current.name(), "newStatus", requestedStatus.name()));
+        return toResponse(updatedMembership, userRepository.findById(target.getUserId()).orElseThrow());
     }
 
     @Transactional
@@ -154,14 +177,30 @@ public class MembershipService {
 
     @Transactional(readOnly = true)
     public List<CurrentUserResponse.MembershipSummary> currentUserMemberships(UUID userId) {
-        return membershipRepository.findByUserIdOrderByCreatedAt(userId).stream().map(membership -> {
-            var tenant = tenantRepository.findById(membership.getTenantId()).orElseThrow();
-            return new CurrentUserResponse.MembershipSummary(membership.getTenantId(), tenant.getName(),
-                    membership.getId(), membership.getStatus().name(),
-                    rbacService.roleCodes(membership.getTenantId(), membership.getId()),
-                    membership.getStatus() == MembershipStatus.ACTIVE
-                            ? rbacService.permissionCodes(membership.getTenantId(), membership.getId()) : List.of());
-        }).toList();
+        return currentUserMembershipPage(userId, 0, 100).content();
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<CurrentUserResponse.MembershipSummary> currentUserMembershipPage(UUID userId, int page, int size) {
+        validatePage(page, size);
+        Page<CurrentUserMembershipProjection> memberships = membershipRepository.findCurrentUserMemberships(userId,
+                PageRequest.of(page, size, Sort.by(Sort.Direction.ASC, "createdAt")));
+        List<UUID> membershipIds = memberships.getContent().stream()
+                .map(CurrentUserMembershipProjection::getMembershipId).toList();
+        if (membershipIds.isEmpty()) {
+            return new PageResponse<>(List.of(), memberships.getNumber(), memberships.getSize(),
+                    memberships.getTotalElements(), memberships.getTotalPages());
+        }
+        List<UUID> activeMembershipIds = memberships.getContent().stream()
+                .filter(membership -> membership.getStatus() == MembershipStatus.ACTIVE)
+                .map(CurrentUserMembershipProjection::getMembershipId).toList();
+        Map<UUID, List<String>> rolesByMembership = rbacService.roleCodesForUserMemberships(userId, membershipIds);
+        Map<UUID, List<String>> permissionsByMembership = activeMembershipIds.isEmpty() ? Map.of()
+                : rbacService.permissionCodesForUserMemberships(userId, activeMembershipIds);
+        return PageResponse.from(memberships.map(membership -> new CurrentUserResponse.MembershipSummary(
+                membership.getTenantId(), membership.getTenantName(), membership.getMembershipId(),
+                membership.getStatus().name(), rolesByMembership.getOrDefault(membership.getMembershipId(), List.of()),
+                permissionsByMembership.getOrDefault(membership.getMembershipId(), List.of()))));
     }
 
     private MembershipResponse toResponse(TenantMembership membership) {
@@ -173,6 +212,12 @@ public class MembershipService {
                 user.getEmail(), user.getDisplayName(), membership.getStatus(), membership.getJoinedAt(),
                 rbacService.roleCodes(membership.getTenantId(), membership.getId()),
                 membership.getCreatedAt(), membership.getUpdatedAt());
+    }
+
+    private static MembershipResponse toResponse(MembershipListProjection membership, List<String> roles) {
+        return new MembershipResponse(membership.getId(), membership.getTenantId(), membership.getUserId(),
+                membership.getEmail(), membership.getDisplayName(), membership.getStatus(), membership.getJoinedAt(),
+                roles, membership.getCreatedAt(), membership.getUpdatedAt());
     }
 
     private static void validatePage(int page, int size) {

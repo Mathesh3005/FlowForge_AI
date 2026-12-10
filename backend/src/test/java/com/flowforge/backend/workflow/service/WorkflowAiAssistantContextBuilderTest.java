@@ -73,7 +73,7 @@ class WorkflowAiAssistantContextBuilderTest {
 
     private static WorkflowDetailResponse workflow(String name, String description) {
         return new WorkflowDetailResponse(UUID.randomUUID(), UUID.randomUUID(), name, description,
-                WorkflowStatus.DRAFT, null, 1, List.of(), Instant.now(), Instant.now());
+                WorkflowStatus.DRAFT, null, 1, List.of(), false, Instant.now(), Instant.now());
     }
 
     private static WorkflowVersionResponse version(List<WorkflowStepResponse> steps,

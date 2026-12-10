@@ -28,6 +28,7 @@ import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.eq;
@@ -42,9 +43,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "flowforge.identity.registration-enabled=true",
         "flowforge.security.login-throttle.pair-failure-threshold=2",
-        "flowforge.security.login-throttle.address-failure-threshold=20",
+        "flowforge.security.login-throttle.address-request-threshold=100",
         "flowforge.security.login-throttle.base-delay-seconds=1",
-        "flowforge.security.login-throttle.maximum-delay-seconds=8"
+        "flowforge.security.login-throttle.maximum-delay-seconds=8",
+        "flowforge.identity.email-verification.resend-window=PT1H",
+        "flowforge.identity.email-verification.resend-cooldown=PT1H",
+        "flowforge.identity.email-verification.account-resend-limit=1",
+        "flowforge.identity.email-verification.source-resend-limit=1"
 })
 @AutoConfigureMockMvc
 @Transactional
@@ -159,31 +164,54 @@ class IdentityAuthenticationIntegrationTest extends PostgresIntegrationTest {
     }
 
     @Test
-    void resendingVerificationInvalidatesPreviousToken() throws Exception {
+    void resendCooldownPreservesExistingValidTokenAndLimitsRepeatedRequests() throws Exception {
         String email = newEmail();
         register(email);
+        User user = userRepository.findByEmail(email).orElseThrow();
+        String originalTokenHash = jdbcTemplate.queryForObject(
+                "SELECT token_hash FROM email_verification_tokens WHERE user_id = ?", String.class, user.getId());
+
         mockMvc.perform(post("/api/v1/auth/resend-verification")
                         .with(csrf())
+                        .with(remoteAddress("198.51.100.70"))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("email", email))))
                 .andExpect(status().isAccepted());
 
-        ArgumentCaptor<String> linkCaptor = ArgumentCaptor.forClass(String.class);
-        verify(emailSender, times(2)).sendVerificationEmail(eq(email), linkCaptor.capture());
-        String oldToken = tokenFromLink(linkCaptor.getAllValues().get(0));
-        String currentToken = tokenFromLink(linkCaptor.getAllValues().get(1));
-        org.junit.jupiter.api.Assertions.assertNotEquals(oldToken, currentToken);
+        mockMvc.perform(post("/api/v1/auth/resend-verification")
+                        .with(csrf())
+                        .with(remoteAddress("198.51.100.71"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("email", email))))
+                .andExpect(status().isAccepted());
 
+        assertEquals(originalTokenHash, jdbcTemplate.queryForObject(
+                "SELECT token_hash FROM email_verification_tokens WHERE user_id = ?", String.class, user.getId()));
+        verify(emailSender, times(1)).sendVerificationEmail(eq(email), org.mockito.ArgumentMatchers.anyString());
+
+        ArgumentCaptor<String> linkCaptor = ArgumentCaptor.forClass(String.class);
+        verify(emailSender).sendVerificationEmail(eq(email), linkCaptor.capture());
+        String originalToken = tokenFromLink(linkCaptor.getValue());
         mockMvc.perform(post("/api/v1/auth/verify-email")
                         .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("token", oldToken))))
-                .andExpect(status().isBadRequest());
-        mockMvc.perform(post("/api/v1/auth/verify-email")
-                        .with(csrf())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of("token", currentToken))))
+                        .content(objectMapper.writeValueAsString(Map.of("token", originalToken))))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void resendLimitIsSharedAcrossUnknownEmailsFromOneSource() throws Exception {
+        String source = "198.51.100.72";
+        for (String email : new String[]{newEmail(), newEmail()}) {
+            mockMvc.perform(post("/api/v1/auth/resend-verification")
+                            .with(csrf())
+                            .with(remoteAddress(source))
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of("email", email))))
+                    .andExpect(status().isAccepted());
+        }
+        verify(emailSender, org.mockito.Mockito.never())
+                .sendVerificationEmail(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
     }
 
     @Test
@@ -209,7 +237,12 @@ class IdentityAuthenticationIntegrationTest extends PostgresIntegrationTest {
 
         mockMvc.perform(get("/api/v1/auth/me").session(session))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.email").value(email));
+                .andExpect(jsonPath("$.email").value(email))
+                .andExpect(jsonPath("$.membershipsTruncated").value(false));
+        mockMvc.perform(get("/api/v1/auth/me/memberships").session(session).param("page", "0").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isArray())
+                .andExpect(jsonPath("$.totalElements").value(0));
     }
 
     @Test
@@ -327,6 +360,13 @@ class IdentityAuthenticationIntegrationTest extends PostgresIntegrationTest {
                 })
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(Map.of("email", email, "password", password))));
+    }
+
+    private static org.springframework.test.web.servlet.request.RequestPostProcessor remoteAddress(String address) {
+        return request -> {
+            request.setRemoteAddr(address);
+            return request;
+        };
     }
 
     private static String tokenFromLink(String link) {

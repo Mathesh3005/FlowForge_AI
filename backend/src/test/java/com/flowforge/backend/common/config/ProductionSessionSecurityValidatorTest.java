@@ -97,6 +97,29 @@ class ProductionSessionSecurityValidatorTest {
         assertDoesNotThrow(() -> new ProductionSessionSecurityValidator(environment));
     }
 
+    @Test
+    void productionRejectsWildcardTrustedProxyPatterns() {
+        MockEnvironment environment = new MockEnvironment()
+                .withProperty("server.servlet.session.cookie.secure", "true")
+                .withProperty("flowforge.security.https-termination", "proxy")
+                .withProperty("server.forward-headers-strategy", "native")
+                .withProperty("server.tomcat.remoteip.internal-proxies", ".*");
+        environment.setActiveProfiles("prod");
+
+        assertThrows(IllegalStateException.class, () -> new ProductionSessionSecurityValidator(environment));
+    }
+
+    @Test
+    void productionRejectsInvalidOrExcessiveSessionIdleTimeouts() {
+        for (String timeout : new String[]{"PT0S", "PT13H", "not-a-duration"}) {
+            MockEnvironment environment = directHttpsEnvironment()
+                    .withProperty("server.servlet.session.timeout", timeout);
+            environment.setActiveProfiles("prod");
+
+            assertThrows(IllegalStateException.class, () -> new ProductionSessionSecurityValidator(environment));
+        }
+    }
+
     private static MockEnvironment directHttpsEnvironment() {
         return new MockEnvironment()
                 .withProperty("server.servlet.session.cookie.secure", "true")

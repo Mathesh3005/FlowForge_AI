@@ -1,6 +1,9 @@
 package com.flowforge.backend.workflow;
 
 import com.flowforge.backend.integration.AuthenticatedApiIntegrationTest;
+import com.flowforge.backend.workflow.entity.WorkflowVersion;
+import com.flowforge.backend.workflow.repository.WorkflowVersionRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -11,6 +14,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -30,6 +34,57 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class WorkflowManagementIntegrationTest extends AuthenticatedApiIntegrationTest {
 
     private static final String WORKFLOWS = "/api/v1/tenants/{tenantId}/workflows";
+
+    @Autowired
+    private WorkflowVersionRepository workflowVersionRepository;
+
+    @Test
+    void workflowVersionHistoryHasBoundedLegacyAndPagedResponses() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        UUID workflowId = createWorkflow(owner, tenantId);
+        JsonNode detail = objectMapper.readTree(mockMvc.perform(get(WORKFLOWS + "/{workflowId}", tenantId, workflowId)
+                        .session(owner.session()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        UUID firstVersionId = UUID.fromString(detail.path("versions").get(0).path("id").asString());
+        createVersion(owner, tenantId, workflowId, firstVersionId);
+
+        mockMvc.perform(get(WORKFLOWS + "/{workflowId}/versions/page", tenantId, workflowId)
+                        .session(owner.session()).param("page", "0").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.totalPages").value(2));
+        mockMvc.perform(get(WORKFLOWS + "/{workflowId}/versions", tenantId, workflowId)
+                        .session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+    }
+
+    @Test
+    void largeWorkflowVersionHistoryIsBoundedAndFullyPaginated() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        UUID workflowId = createWorkflow(owner, tenantId);
+        UUID membershipId = currentMembershipId(owner);
+        List<WorkflowVersion> additionalVersions = IntStream.rangeClosed(2, 101)
+                .mapToObj(versionNumber -> new WorkflowVersion(tenantId, workflowId, versionNumber, membershipId,
+                        "MANUAL", Map.of("type", "object"), Map.of()))
+                .toList();
+        workflowVersionRepository.saveAllAndFlush(additionalVersions);
+
+        mockMvc.perform(get(WORKFLOWS + "/{workflowId}", tenantId, workflowId).session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.versions.length()").value(100))
+                .andExpect(jsonPath("$.versionsTruncated").value(true))
+                .andExpect(jsonPath("$.latestVersionNumber").value(101));
+        mockMvc.perform(get(WORKFLOWS + "/{workflowId}/versions/page", tenantId, workflowId)
+                        .session(owner.session()).param("page", "2").param("size", "50"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.totalElements").value(101))
+                .andExpect(jsonPath("$.totalPages").value(3));
+    }
 
     @Test
     void managesWorkflowMetadataAndEnforcesTenantAuthorization() throws Exception {

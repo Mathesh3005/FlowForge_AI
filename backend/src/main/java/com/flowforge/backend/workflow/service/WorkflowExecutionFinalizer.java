@@ -1,5 +1,7 @@
 package com.flowforge.backend.workflow.service;
 
+import com.flowforge.backend.audit.service.AuditEventService;
+
 import com.flowforge.backend.employee.entity.Employee;
 import com.flowforge.backend.employee.entity.EmploymentStatus;
 import com.flowforge.backend.employee.repository.EmployeeRepository;
@@ -33,6 +35,7 @@ public class WorkflowExecutionFinalizer {
     private final EmployeeRepository employeeRepository;
     private final MembershipRepository membershipRepository;
     private final RoleRepository roleRepository;
+    private final AuditEventService auditEventService;
 
     public WorkflowExecutionFinalizer(WorkflowInstanceRepository workflowInstanceRepository,
                                       StepExecutionRepository stepExecutionRepository,
@@ -41,7 +44,7 @@ public class WorkflowExecutionFinalizer {
                                       ApprovalTaskRepository approvalTaskRepository,
                                       EmployeeRepository employeeRepository,
                                       MembershipRepository membershipRepository,
-                                      RoleRepository roleRepository) {
+                                      RoleRepository roleRepository, AuditEventService auditEventService) {
         this.workflowInstanceRepository = workflowInstanceRepository;
         this.stepExecutionRepository = stepExecutionRepository;
         this.stepAttemptRepository = stepAttemptRepository;
@@ -50,6 +53,7 @@ public class WorkflowExecutionFinalizer {
         this.employeeRepository = employeeRepository;
         this.membershipRepository = membershipRepository;
         this.roleRepository = roleRepository;
+        this.auditEventService = auditEventService;
     }
 
     @Transactional
@@ -80,6 +84,7 @@ public class WorkflowExecutionFinalizer {
                         : result.errorMessage();
                 execution.fail(claim.leaseToken(), errorCode, errorMessage, now);
                 instance.fail(now);
+                recordTerminalEvent(instance, "WORKFLOW_EXECUTION_FAILED", "FAILED");
             }
             return true;
         }
@@ -96,6 +101,7 @@ public class WorkflowExecutionFinalizer {
                 attempt.fail(exception.getCode(), exception.getMessage(), now);
                 execution.fail(claim.leaseToken(), exception.getCode(), exception.getMessage(), now);
                 instance.fail(now);
+                recordTerminalEvent(instance, "WORKFLOW_EXECUTION_FAILED", "FAILED");
                 return true;
             }
             attempt.succeed(result.resultSummary(), now);
@@ -114,6 +120,7 @@ public class WorkflowExecutionFinalizer {
         instance.updateContext(result.contextData());
         if (result.complete()) {
             instance.complete(result.contextData(), now);
+            recordTerminalEvent(instance, "WORKFLOW_EXECUTION_COMPLETED", "SUCCEEDED");
         } else {
             stepExecutionRepository.save(new StepExecution(claim.tenantId(), claim.instanceId(), claim.versionId(),
                     result.nextStepId(), result.contextData()));
@@ -160,6 +167,14 @@ public class WorkflowExecutionFinalizer {
                     "The requester cannot be assigned to approve their own workflow.");
         }
         return new ApprovalTask(claim.tenantId(), claim.executionId(), membership.getId(), null, null);
+    }
+
+    private void recordTerminalEvent(WorkflowInstance instance, String eventType, String outcome) {
+        TenantMembership actor = membershipRepository.findByTenantIdAndId(instance.getTenantId(),
+                        instance.getRequestedByMembershipId())
+                .orElseThrow(() -> new IllegalStateException("Workflow requester membership was not found."));
+        auditEventService.recordUserEvent(instance.getTenantId(), actor.getUserId(), actor.getId(), eventType,
+                "WORKFLOW_EXECUTION", instance.getId(), java.util.Map.of("outcome", outcome));
     }
 
     private static boolean hasCurrentLease(WorkflowInstance instance, StepExecution execution,

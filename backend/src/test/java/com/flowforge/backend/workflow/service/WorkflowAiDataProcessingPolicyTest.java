@@ -58,6 +58,27 @@ class WorkflowAiDataProcessingPolicyTest {
     }
 
     @Test
+    void redactsAwsAndOtherProviderCredentialsFromFreeText() {
+        WorkflowAiDataProcessingPolicy policy = new WorkflowAiDataProcessingPolicy(
+                new WorkflowAiDataProcessingProperties(), objectMapper);
+        String sanitized = policy.sanitizeText("AWS_SECRET_ACCESS_KEY=AWS_SECRET_SENTINEL "
+                + "access key id AKIA1234567890ABCDEF "
+                + "github_pat_123456789012345678901234567890 "
+                + "glpat-123456789012345678901234567890 "
+                + "xoxb-123456789012-123456789012-123456789012-123456789012 "
+                + "sk_live_12345678901234567890 "
+                + "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature123456789");
+
+        assertFalse(sanitized.contains("AWS_SECRET_SENTINEL"));
+        assertFalse(sanitized.contains("AKIA1234567890ABCDEF"));
+        assertFalse(sanitized.contains("github_pat_123456789012345678901234567890"));
+        assertFalse(sanitized.contains("glpat-123456789012345678901234567890"));
+        assertFalse(sanitized.contains("xoxb-123456789012-123456789012-123456789012-123456789012"));
+        assertFalse(sanitized.contains("sk_live_12345678901234567890"));
+        assertFalse(sanitized.contains("eyJhbGciOiJIUzI1NiJ9"));
+    }
+
+    @Test
     void externalProcessingIsDisabledByDefault() {
         assertFalse(new WorkflowAiDataProcessingProperties().isEnabled());
     }

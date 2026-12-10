@@ -7,6 +7,7 @@ import com.flowforge.backend.membership.repository.MembershipRepository;
 import com.flowforge.backend.membership.service.MembershipService;
 import com.flowforge.backend.identity.entity.User;
 import com.flowforge.backend.identity.repository.UserRepository;
+import com.flowforge.backend.rbac.repository.RoleRepository;
 import com.flowforge.backend.common.exception.ApiException;
 import org.junit.jupiter.api.Test;
 import org.hamcrest.Matchers;
@@ -14,12 +15,19 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -41,6 +49,9 @@ class TenantMembershipRbacIntegrationTest extends AuthenticatedApiIntegrationTes
 
     @Autowired
     private MembershipService membershipService;
+
+    @Autowired
+    private RoleRepository roleRepository;
 
     @Test
     void unverifiedAccountCannotBeInvitedOrAcceptAnExistingInvitation() throws Exception {
@@ -129,6 +140,24 @@ class TenantMembershipRbacIntegrationTest extends AuthenticatedApiIntegrationTes
                         .session(unrelatedUser.session()).with(csrf()))
                 .andExpect(status().isNotFound());
         acceptInvitation(invitedUser, tenantId, membershipId);
+
+        MvcResult firstPage = mockMvc.perform(get("/api/v1/tenants/{tenantId}/memberships", tenantId)
+                        .session(owner.session()).param("page", "0").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andReturn();
+        MvcResult secondPage = mockMvc.perform(get("/api/v1/tenants/{tenantId}/memberships", tenantId)
+                        .session(owner.session()).param("page", "1").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(2))
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andReturn();
+        org.junit.jupiter.api.Assertions.assertNotEquals(
+                objectMapper.readTree(firstPage.getResponse().getContentAsString()).path("content").get(0)
+                        .path("id").asString(),
+                objectMapper.readTree(secondPage.getResponse().getContentAsString()).path("content").get(0)
+                        .path("id").asString());
 
         mockMvc.perform(patch("/api/v1/tenants/{tenantId}/memberships/{membershipId}/status", tenantId, membershipId)
                         .session(owner.session()).with(csrf())
@@ -233,5 +262,62 @@ class TenantMembershipRbacIntegrationTest extends AuthenticatedApiIntegrationTes
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"roleId\":\"" + foreignRoleId + "\"}"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void concurrentAdministratorSuspensionsCannotRemoveEveryActiveAdministrator() throws Exception {
+        TestUser firstAdministrator = createUser();
+        UUID tenantId = createTenant(firstAdministrator);
+        TestUser secondAdministrator = createUser();
+        UUID secondMembershipId = invite(firstAdministrator, tenantId, secondAdministrator);
+        acceptInvitation(secondAdministrator, tenantId, secondMembershipId);
+        UUID firstMembershipId = currentMembershipId(firstAdministrator);
+        UUID firstAdministratorId = userRepository.findByEmail(firstAdministrator.email()).orElseThrow().getId();
+        UUID secondAdministratorId = userRepository.findByEmail(secondAdministrator.email()).orElseThrow().getId();
+        UUID tenantAdminRoleId = roleRepository.findByTenantIdAndCode(tenantId, "TENANT_ADMIN").orElseThrow().getId();
+
+        mockMvc.perform(post("/api/v1/tenants/{tenantId}/memberships/{membershipId}/roles",
+                        tenantId, secondMembershipId)
+                        .session(firstAdministrator.session()).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"roleId\":\"" + tenantAdminRoleId + "\"}"))
+                .andExpect(status().isCreated());
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> firstSuspension = executor.submit(() -> suspendAfterBarrier(
+                    ready, start, firstAdministratorId, tenantId, secondMembershipId));
+            Future<Boolean> secondSuspension = executor.submit(() -> suspendAfterBarrier(
+                    ready, start, secondAdministratorId, tenantId, firstMembershipId));
+            assertTrue(ready.await(10, TimeUnit.SECONDS));
+            start.countDown();
+
+            int successfulSuspensions = (firstSuspension.get(20, TimeUnit.SECONDS) ? 1 : 0)
+                    + (secondSuspension.get(20, TimeUnit.SECONDS) ? 1 : 0);
+            assertEquals(1, successfulSuspensions);
+            long activeAdministrators = java.util.stream.Stream.of(firstMembershipId, secondMembershipId)
+                    .map(membershipId -> membershipRepository.findById(membershipId).orElseThrow())
+                    .filter(membership -> membership.getStatus() == MembershipStatus.ACTIVE)
+                    .count();
+            assertEquals(1, activeAdministrators);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private boolean suspendAfterBarrier(CountDownLatch ready, CountDownLatch start, UUID actorUserId,
+                                        UUID tenantId, UUID targetMembershipId) throws InterruptedException {
+        ready.countDown();
+        if (!start.await(10, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("Concurrent membership test did not start.");
+        }
+        try {
+            membershipService.updateStatus(actorUserId, tenantId, targetMembershipId, MembershipStatus.SUSPENDED);
+            return true;
+        } catch (ApiException | AccessDeniedException expected) {
+            return false;
+        }
     }
 }

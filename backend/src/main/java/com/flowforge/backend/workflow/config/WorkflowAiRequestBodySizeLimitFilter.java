@@ -28,7 +28,8 @@ import java.util.regex.Pattern;
 public class WorkflowAiRequestBodySizeLimitFilter extends OncePerRequestFilter {
 
     private static final Pattern AI_REQUEST_PATH = Pattern.compile(
-            "/api/v1/tenants/[^/]+/(?:workflows/[^/]+/(?:ai-drafts|ai-assistant/messages)|workflow-instances/[^/]+/ai-failure-explanation)");
+            "/api/v1/tenants/[^/]+/(?:workflows/[^/]+/(?:ai-drafts|ai-assistant/messages|ai-optimization)|"
+                    + "workflow-instances/[^/]+/ai-failure-explanation)");
     private static final String TOO_LARGE_CODE = "REQUEST_TOO_LARGE";
     private static final String TOO_LARGE_DETAIL = "The request body exceeds the allowed size.";
 

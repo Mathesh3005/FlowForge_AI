@@ -1,5 +1,7 @@
 package com.flowforge.backend.workflow.service;
 
+import com.flowforge.backend.audit.service.AuditEventService;
+
 import com.flowforge.backend.common.dto.PageResponse;
 import com.flowforge.backend.common.exception.ApiException;
 import com.flowforge.backend.common.tenant.TenantAccessService;
@@ -48,6 +50,7 @@ public class ApprovalOrchestrationService {
     private final TenantAccessService tenantAccessService;
     private final RbacService rbacService;
     private final MembershipRoleRepository membershipRoleRepository;
+    private final AuditEventService auditEventService;
 
     public ApprovalOrchestrationService(ApprovalTaskRepository approvalTaskRepository,
                                         ApprovalDecisionRepository approvalDecisionRepository,
@@ -56,7 +59,8 @@ public class ApprovalOrchestrationService {
                                         WorkflowStepRepository workflowStepRepository,
                                         WorkflowTransitionRepository workflowTransitionRepository,
                                         TenantAccessService tenantAccessService, RbacService rbacService,
-                                        MembershipRoleRepository membershipRoleRepository) {
+                                        MembershipRoleRepository membershipRoleRepository,
+                                        AuditEventService auditEventService) {
         this.approvalTaskRepository = approvalTaskRepository;
         this.approvalDecisionRepository = approvalDecisionRepository;
         this.stepExecutionRepository = stepExecutionRepository;
@@ -66,6 +70,7 @@ public class ApprovalOrchestrationService {
         this.tenantAccessService = tenantAccessService;
         this.rbacService = rbacService;
         this.membershipRoleRepository = membershipRoleRepository;
+        this.auditEventService = auditEventService;
     }
 
     @Transactional(readOnly = true)
@@ -144,7 +149,11 @@ public class ApprovalOrchestrationService {
         } else {
             execution.rejectAfterApproval(now);
             instance.fail(now);
+            auditEventService.recordUserEvent(tenantId, userId, actor.getId(), "WORKFLOW_EXECUTION_FAILED",
+                    "WORKFLOW_EXECUTION", instance.getId(), Map.of("outcome", "FAILED"));
         }
+        auditEventService.recordUserEvent(tenantId, userId, actor.getId(), "APPROVAL_DECIDED",
+                "APPROVAL_TASK", taskId, Map.of("decision", decisionType.name()));
         return toTaskResponse(task);
     }
 

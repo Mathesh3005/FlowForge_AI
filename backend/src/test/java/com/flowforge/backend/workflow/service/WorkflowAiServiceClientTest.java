@@ -97,16 +97,22 @@ class WorkflowAiServiceClientTest {
                 "workflowId", "PRIVATE_WORKFLOW_ID_SENTINEL",
                 "stepName", "owner@example.invalid"));
 
-        client.generate("owner@example.invalid password=PRIVATE_PASSWORD_SENTINEL", "MANAGER", CORRELATION_ID);
-        client.askAssistant("Contact owner@example.invalid", workflowContext, CORRELATION_ID);
-        client.explainFailure("token=PRIVATE_TOKEN_SENTINEL", failureContext, CORRELATION_ID);
-        client.optimizeWorkflow("Email owner@example.invalid", analyticsContext, CORRELATION_ID);
+        String credentials = "AWS_SECRET_ACCESS_KEY=AWS_SECRET_SENTINEL AKIA1234567890ABCDEF "
+                + "github_pat_123456789012345678901234567890";
+        client.generate("owner@example.invalid password=PRIVATE_PASSWORD_SENTINEL " + credentials,
+                "MANAGER", CORRELATION_ID);
+        client.askAssistant("Contact owner@example.invalid " + credentials, workflowContext, CORRELATION_ID);
+        client.explainFailure("token=PRIVATE_TOKEN_SENTINEL " + credentials, failureContext, CORRELATION_ID);
+        client.optimizeWorkflow("Email owner@example.invalid " + credentials, analyticsContext, CORRELATION_ID);
 
         assertEquals(4, requestBodies.size());
         assertTrue(requestBodies.values().stream().allMatch(body ->
                 !body.contains("owner@example.invalid")
                         && !body.contains("PRIVATE_PASSWORD_SENTINEL")
                         && !body.contains("PRIVATE_TOKEN_SENTINEL")
+                        && !body.contains("AWS_SECRET_SENTINEL")
+                        && !body.contains("AKIA1234567890ABCDEF")
+                        && !body.contains("github_pat_123456789012345678901234567890")
                         && !body.contains("CONFIDENTIAL_CONFIG_SENTINEL")
                         && !body.contains("PRIVATE_WORKFLOW_ID_SENTINEL")));
         assertTrue(requestBodies.get("/internal/v1/workflows/assistant").contains("keep this workflow step"));

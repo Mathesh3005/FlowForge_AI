@@ -1,5 +1,7 @@
 package com.flowforge.backend.workflow.service;
 
+import com.flowforge.backend.audit.service.AuditEventService;
+
 import com.flowforge.backend.common.dto.PageResponse;
 import com.flowforge.backend.common.exception.ApiException;
 import com.flowforge.backend.common.tenant.TenantAccessService;
@@ -25,6 +27,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -37,13 +40,15 @@ public class WorkflowInstanceService {
     private final TenantAccessService tenantAccessService;
     private final RbacService rbacService;
     private final WorkflowInstanceCreationService creationService;
+    private final AuditEventService auditEventService;
 
     public WorkflowInstanceService(WorkflowInstanceRepository instanceRepository,
                                    StepExecutionRepository stepExecutionRepository,
                                    StepAttemptRepository stepAttemptRepository,
                                    ApprovalTaskRepository approvalTaskRepository,
                                    TenantAccessService tenantAccessService, RbacService rbacService,
-                                   WorkflowInstanceCreationService creationService) {
+                                   WorkflowInstanceCreationService creationService,
+                                   AuditEventService auditEventService) {
         this.instanceRepository = instanceRepository;
         this.stepExecutionRepository = stepExecutionRepository;
         this.stepAttemptRepository = stepAttemptRepository;
@@ -51,8 +56,10 @@ public class WorkflowInstanceService {
         this.tenantAccessService = tenantAccessService;
         this.rbacService = rbacService;
         this.creationService = creationService;
+        this.auditEventService = auditEventService;
     }
 
+    @Transactional
     public StartResult start(UUID userId, UUID tenantId, String idempotencyKey, StartWorkflowRequest request) {
         TenantMembership requester = requirePermission(userId, tenantId, "WORKFLOW_EXECUTE");
         boolean canReadPayload = rbacService.hasPermission(userId, tenantId, "WORKFLOW_RUN_PAYLOAD_READ");
@@ -60,12 +67,13 @@ public class WorkflowInstanceService {
         WorkflowInstance existing = findExisting(tenantId, requester.getId(), key);
         if (existing != null) {
             requireSameRequest(existing, request);
+            recordPayloadAccess(tenantId, userId, requester, existing, canReadPayload);
             return new StartResult(toDetail(existing, canReadPayload), false);
         }
 
         try {
-            WorkflowInstanceCreationService.CreationResult result = creationService.create(tenantId, request.workflowId(), requester.getId(), key,
-                    request);
+            WorkflowInstanceCreationService.CreationResult result = creationService.create(tenantId, request.workflowId(),
+                    userId, requester.getId(), key, request, canReadPayload);
             return new StartResult(toDetail(result.instance(), canReadPayload), result.created());
         } catch (DataIntegrityViolationException exception) {
             WorkflowInstance concurrent = findExisting(tenantId, requester.getId(), key);
@@ -74,22 +82,24 @@ public class WorkflowInstanceService {
                         "The workflow could not be started with these details.", exception);
             }
             requireSameRequest(concurrent, request);
+            recordPayloadAccess(tenantId, userId, requester, concurrent, canReadPayload);
             return new StartResult(toDetail(concurrent, canReadPayload), false);
         }
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public WorkflowInstanceDetailResponse get(UUID userId, UUID tenantId, UUID instanceId) {
-        requirePermission(userId, tenantId, "WORKFLOW_RUN_READ");
+        TenantMembership actor = requirePermission(userId, tenantId, "WORKFLOW_RUN_READ");
         boolean canReadPayload = rbacService.hasPermission(userId, tenantId, "WORKFLOW_RUN_PAYLOAD_READ");
         WorkflowInstance instance = instanceRepository.findByTenantIdAndId(tenantId, instanceId)
                 .orElseThrow(WorkflowInstanceService::notFound);
+        recordPayloadAccess(tenantId, userId, actor, instance, canReadPayload);
         return toDetail(instance, canReadPayload);
     }
 
     @Transactional
     public WorkflowInstanceDetailResponse cancel(UUID userId, UUID tenantId, UUID instanceId) {
-        requirePermission(userId, tenantId, "WORKFLOW_RUN_CANCEL");
+        TenantMembership actor = requirePermission(userId, tenantId, "WORKFLOW_RUN_CANCEL");
         boolean canReadPayload = rbacService.hasPermission(userId, tenantId, "WORKFLOW_RUN_PAYLOAD_READ");
         WorkflowInstance instance = instanceRepository.findForUpdate(tenantId, instanceId)
                 .orElseThrow(WorkflowInstanceService::notFound);
@@ -115,6 +125,9 @@ public class WorkflowInstanceService {
                     step.cancel(now);
                 });
         instanceRepository.save(instance);
+        auditEventService.recordUserEvent(tenantId, userId, actor.getId(), "WORKFLOW_EXECUTION_CANCELLED",
+                "WORKFLOW_EXECUTION", instanceId, Map.of("status", instance.getStatus().name()));
+        recordPayloadAccess(tenantId, userId, actor, instance, canReadPayload);
         return toDetail(instance, canReadPayload);
     }
 
@@ -149,6 +162,15 @@ public class WorkflowInstanceService {
         TenantMembership membership = tenantAccessService.requireActiveTenantMembership(userId, tenantId);
         rbacService.requirePermission(userId, tenantId, permission);
         return membership;
+    }
+
+    private void recordPayloadAccess(UUID tenantId, UUID actorUserId, TenantMembership actor,
+                                     WorkflowInstance instance, boolean canReadPayload) {
+        if (canReadPayload) {
+            auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(),
+                    "WORKFLOW_EXECUTION_PAYLOAD_ACCESSED", "WORKFLOW_EXECUTION", instance.getId(),
+                    Map.of("accessType", "PAYLOAD_READ"));
+        }
     }
 
     private static String normalizeIdempotencyKey(String key) {

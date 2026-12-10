@@ -1,5 +1,7 @@
 package com.flowforge.backend.membership;
 
+import com.flowforge.backend.audit.service.AuditEventService;
+
 import com.flowforge.backend.common.exception.ApiException;
 import com.flowforge.backend.common.tenant.TenantAccessService;
 import com.flowforge.backend.identity.entity.User;
@@ -33,7 +35,8 @@ class MembershipServiceTest {
         TenantRepository tenantRepository = mock(TenantRepository.class);
         RbacService rbacService = mock(RbacService.class);
         MembershipService service = new MembershipService(tenantAccessService, membershipRepository,
-                membershipRoleRepository, userRepository, tenantRepository, rbacService);
+                membershipRoleRepository, userRepository, tenantRepository, rbacService,
+                mock(AuditEventService.class));
         UUID actorId = UUID.randomUUID();
         UUID tenantId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();

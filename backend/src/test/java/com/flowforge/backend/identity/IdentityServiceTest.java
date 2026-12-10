@@ -4,6 +4,7 @@ import com.flowforge.backend.identity.entity.User;
 import com.flowforge.backend.identity.exception.IdentityException;
 import com.flowforge.backend.identity.repository.UserRepository;
 import com.flowforge.backend.identity.service.EmailVerificationService;
+import com.flowforge.backend.identity.service.EmailVerificationResendRateLimiter;
 import com.flowforge.backend.identity.service.IdentityService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,12 +34,16 @@ class IdentityServiceTest {
     @Mock
     private EmailVerificationService emailVerificationService;
 
+    @Mock
+    private EmailVerificationResendRateLimiter emailVerificationResendRateLimiter;
+
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
     private IdentityService identityService;
 
     @BeforeEach
     void setUp() {
-        identityService = new IdentityService(userRepository, passwordEncoder, emailVerificationService);
+        identityService = new IdentityService(userRepository, passwordEncoder, emailVerificationService,
+                emailVerificationResendRateLimiter);
     }
 
     @Test

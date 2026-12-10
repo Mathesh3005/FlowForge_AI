@@ -1,5 +1,7 @@
 package com.flowforge.backend.tenant.service;
 
+import com.flowforge.backend.audit.service.AuditEventService;
+
 import com.flowforge.backend.common.dto.PageResponse;
 import com.flowforge.backend.common.exception.ApiException;
 import com.flowforge.backend.common.tenant.TenantAccessService;
@@ -29,13 +31,16 @@ public class TenantService {
     private final MembershipRepository membershipRepository;
     private final TenantAccessService tenantAccessService;
     private final RbacService rbacService;
+    private final AuditEventService auditEventService;
 
     public TenantService(TenantRepository tenantRepository, MembershipRepository membershipRepository,
-                         TenantAccessService tenantAccessService, RbacService rbacService) {
+                         TenantAccessService tenantAccessService, RbacService rbacService,
+                         AuditEventService auditEventService) {
         this.tenantRepository = tenantRepository;
         this.membershipRepository = membershipRepository;
         this.tenantAccessService = tenantAccessService;
         this.rbacService = rbacService;
+        this.auditEventService = auditEventService;
     }
 
     @Transactional
@@ -52,6 +57,8 @@ public class TenantService {
                     new TenantMembership(tenant.getId(), ownerUserId, MembershipStatus.ACTIVE));
             owner.accept();
             rbacService.assignInitialTenantAdmin(tenant.getId(), owner.getId());
+            auditEventService.recordUserEvent(tenant.getId(), ownerUserId, owner.getId(), "TENANT_CREATED",
+                    "TENANT", tenant.getId(), java.util.Map.of("status", TenantStatus.ACTIVE.name()));
             return toResponse(tenant);
         } catch (DataIntegrityViolationException exception) {
             throw new ApiException(HttpStatus.CONFLICT, "TENANT_CREATE_CONFLICT",
@@ -79,7 +86,7 @@ public class TenantService {
 
     @Transactional
     public TenantResponse update(UUID userId, UUID tenantId, TenantUpdateRequest request) {
-        rbacService.requirePermission(userId, tenantId, "TENANT_UPDATE");
+        var actor = rbacService.requirePermission(userId, tenantId, "TENANT_UPDATE");
         Tenant tenant = tenantAccessService.requireTenant(tenantId);
         String slug = request.slug().trim().toLowerCase(java.util.Locale.ROOT);
         if (!tenant.getSlug().equals(slug) && tenantRepository.existsBySlug(slug)) {
@@ -87,7 +94,10 @@ public class TenantService {
         }
         tenant.update(request.name().trim(), slug);
         try {
-            return toResponse(tenantRepository.saveAndFlush(tenant));
+            Tenant updated = tenantRepository.saveAndFlush(tenant);
+            auditEventService.recordUserEvent(tenantId, userId, actor.getId(), "TENANT_UPDATED",
+                    "TENANT", tenantId, java.util.Map.of());
+            return toResponse(updated);
         } catch (DataIntegrityViolationException exception) {
             throw new ApiException(HttpStatus.CONFLICT, "TENANT_UPDATE_CONFLICT",
                     "Unable to update the tenant with these details.", exception);
@@ -96,24 +106,30 @@ public class TenantService {
 
     @Transactional
     public TenantResponse suspend(UUID userId, UUID tenantId) {
-        rbacService.requirePermission(userId, tenantId, "TENANT_UPDATE");
+        var actor = rbacService.requirePermission(userId, tenantId, "TENANT_UPDATE");
         Tenant tenant = tenantAccessService.requireTenant(tenantId);
         if (tenant.getStatus() != TenantStatus.ACTIVE) {
             throw conflict("INVALID_TENANT_STATUS", "Only an active tenant can be suspended.");
         }
         tenant.setStatus(TenantStatus.SUSPENDED);
-        return toResponse(tenantRepository.save(tenant));
+        Tenant suspended = tenantRepository.save(tenant);
+        auditEventService.recordUserEvent(tenantId, userId, actor.getId(), "TENANT_SUSPENDED",
+                "TENANT", tenantId, java.util.Map.of("status", TenantStatus.SUSPENDED.name()));
+        return toResponse(suspended);
     }
 
     @Transactional
     public TenantResponse activate(UUID userId, UUID tenantId) {
-        rbacService.requireTenantAdministrator(userId, tenantId);
+        var actor = rbacService.requireTenantAdministrator(userId, tenantId);
         Tenant tenant = tenantAccessService.requireTenant(tenantId);
         if (tenant.getStatus() != TenantStatus.SUSPENDED) {
             throw conflict("INVALID_TENANT_STATUS", "Only a suspended tenant can be activated.");
         }
         tenant.setStatus(TenantStatus.ACTIVE);
-        return toResponse(tenantRepository.save(tenant));
+        Tenant activated = tenantRepository.save(tenant);
+        auditEventService.recordUserEvent(tenantId, userId, actor.getId(), "TENANT_ACTIVATED",
+                "TENANT", tenantId, java.util.Map.of("status", TenantStatus.ACTIVE.name()));
+        return toResponse(activated);
     }
 
     private static TenantResponse toResponse(Tenant tenant) {

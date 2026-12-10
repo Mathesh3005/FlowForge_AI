@@ -18,6 +18,15 @@ class FakeProvider:
     ) -> str:
         return f"generated: {prompt}"
 
+    async def generate_structured_json(
+        self,
+        *,
+        prompt: str,
+        system_prompt: str,
+        response_schema: dict[str, object],
+    ) -> str:
+        return "{}"
+
 
 @pytest.fixture
 def settings() -> Settings:

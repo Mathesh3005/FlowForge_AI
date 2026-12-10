@@ -26,7 +26,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
         "flowforge.security.login-throttle.enabled=true",
-        "flowforge.security.login-throttle.failures-before-throttle=5"
+        "flowforge.security.login-throttle.pair-failure-threshold=5",
+        "flowforge.security.login-throttle.address-request-threshold=10"
 })
 @AutoConfigureMockMvc
 @Transactional
@@ -72,6 +73,38 @@ class LoginThrottlingIntegrationTest extends PostgresIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of("email", email, "password", PASSWORD))))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void failuresFromSharedAddressDoNotBlockValidCredentialsForAnotherUser() throws Exception {
+        String email = "shared-nat-" + UUID.randomUUID() + "@example.com";
+        User user = new User(email, passwordEncoder.encode(PASSWORD), "Shared NAT User");
+        user.verifyEmail(Instant.now());
+        userRepository.saveAndFlush(user);
+
+        String sharedAddress = "198.51.100.40";
+        for (int attempt = 0; attempt < 5; attempt++) {
+            failedLogin("other-" + UUID.randomUUID() + "@example.com", "wrong-password", sharedAddress);
+        }
+
+        mockMvc.perform(post("/api/v1/auth/login").with(csrf()).with(remoteAddress(sharedAddress))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of("email", email, "password", PASSWORD))))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void sourceRequestRateLimitRemainsEffective() throws Exception {
+        String source = "198.51.100.41";
+        for (int attempt = 0; attempt < 10; attempt++) {
+            failedLogin("rate-test-" + UUID.randomUUID() + "@example.com", "wrong-password", source);
+        }
+
+        mockMvc.perform(post("/api/v1/auth/login").with(csrf()).with(remoteAddress(source))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "email", "rate-test-final@example.com", "password", "wrong-password"))))
+                .andExpect(status().isTooManyRequests());
     }
 
     private JsonNode failedLogin(String email, String password, String remoteAddress) throws Exception {

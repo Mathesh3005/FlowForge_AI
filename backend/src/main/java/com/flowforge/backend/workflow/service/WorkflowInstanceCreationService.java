@@ -1,5 +1,7 @@
 package com.flowforge.backend.workflow.service;
 
+import com.flowforge.backend.audit.service.AuditEventService;
+
 import com.flowforge.backend.common.exception.ApiException;
 import com.flowforge.backend.workflow.config.WorkflowInputLimitsProperties;
 import com.flowforge.backend.workflow.dto.StartWorkflowRequest;
@@ -34,28 +36,32 @@ public class WorkflowInstanceCreationService {
     private final WorkflowInstanceRepository instanceRepository;
     private final StepExecutionRepository stepExecutionRepository;
     private final WorkflowInputLimitsProperties inputLimits;
+    private final AuditEventService auditEventService;
 
     public WorkflowInstanceCreationService(WorkflowDefinitionRepository definitionRepository,
                                            WorkflowVersionRepository versionRepository,
                                            WorkflowStepRepository stepRepository,
                                            WorkflowInstanceRepository instanceRepository,
                                            StepExecutionRepository stepExecutionRepository,
-                                           WorkflowInputLimitsProperties inputLimits) {
+                                           WorkflowInputLimitsProperties inputLimits,
+                                           AuditEventService auditEventService) {
         this.definitionRepository = definitionRepository;
         this.versionRepository = versionRepository;
         this.stepRepository = stepRepository;
         this.instanceRepository = instanceRepository;
         this.stepExecutionRepository = stepExecutionRepository;
         this.inputLimits = inputLimits;
+        this.auditEventService = auditEventService;
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public CreationResult create(UUID tenantId, UUID workflowId, UUID requesterMembershipId,
-                                 String idempotencyKey, StartWorkflowRequest request) {
+    public CreationResult create(UUID tenantId, UUID workflowId, UUID requesterUserId, UUID requesterMembershipId,
+                                 String idempotencyKey, StartWorkflowRequest request, boolean canReadPayload) {
         WorkflowInstance existing = instanceRepository.findByTenantIdAndRequestedByMembershipIdAndIdempotencyKey(
                 tenantId, requesterMembershipId, idempotencyKey).orElse(null);
         if (existing != null) {
             requireSameRequest(existing, workflowId, request.inputData());
+            recordPayloadAccess(tenantId, requesterUserId, requesterMembershipId, existing, canReadPayload);
             return new CreationResult(existing, false);
         }
 
@@ -65,6 +71,7 @@ public class WorkflowInstanceCreationService {
                 tenantId, requesterMembershipId, idempotencyKey).orElse(null);
         if (existing != null) {
             requireSameRequest(existing, workflowId, request.inputData());
+            recordPayloadAccess(tenantId, requesterUserId, requesterMembershipId, existing, canReadPayload);
             return new CreationResult(existing, false);
         }
         if (definition.getStatus() != WorkflowStatus.PUBLISHED || definition.getCurrentPublishedVersionId() == null) {
@@ -90,7 +97,20 @@ public class WorkflowInstanceCreationService {
         instanceRepository.saveAndFlush(instance);
         stepExecutionRepository.saveAndFlush(new StepExecution(tenantId, instance.getId(), version.getId(),
                 startSteps.getFirst().getId(), request.inputData()));
+        auditEventService.recordUserEvent(tenantId, requesterUserId, requesterMembershipId,
+                "WORKFLOW_EXECUTION_STARTED", "WORKFLOW_EXECUTION", instance.getId(),
+                Map.of("status", instance.getStatus().name()));
+        recordPayloadAccess(tenantId, requesterUserId, requesterMembershipId, instance, canReadPayload);
         return new CreationResult(instance, true);
+    }
+
+    private void recordPayloadAccess(UUID tenantId, UUID actorUserId, UUID actorMembershipId,
+                                     WorkflowInstance instance, boolean canReadPayload) {
+        if (canReadPayload) {
+            auditEventService.recordUserEvent(tenantId, actorUserId, actorMembershipId,
+                    "WORKFLOW_EXECUTION_PAYLOAD_ACCESSED", "WORKFLOW_EXECUTION", instance.getId(),
+                    Map.of("accessType", "PAYLOAD_READ"));
+        }
     }
 
     private static void requireSameRequest(WorkflowInstance existing, UUID workflowId, Map<String, Object> inputData) {

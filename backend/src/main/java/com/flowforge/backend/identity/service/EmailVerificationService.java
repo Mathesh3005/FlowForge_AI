@@ -61,9 +61,13 @@ public class EmailVerificationService {
                 && lockedUser.getStatus() != UserStatus.ACTIVE)) {
             return;
         }
+        Instant now = clock.instant();
+        if (tokenRepository.findPendingByUserIdForUpdate(lockedUser.getId())
+                .filter(token -> now.isBefore(token.getExpiresAt())).isPresent()) {
+            return;
+        }
         tokenRepository.deleteUnconsumedByUserId(lockedUser.getId());
         String rawToken = newToken();
-        Instant now = clock.instant();
         tokenRepository.saveAndFlush(new EmailVerificationToken(lockedUser.getId(), hash(rawToken),
                 now.plus(properties.getTokenTtl())));
         try {
@@ -79,14 +83,20 @@ public class EmailVerificationService {
         if (rawToken == null || rawToken.isBlank() || rawToken.length() > MAX_TOKEN_LENGTH) {
             throw invalidToken();
         }
-        EmailVerificationToken token = tokenRepository.findByTokenHashForUpdate(hash(rawToken))
+        String tokenHash = hash(rawToken);
+        UUID userId = tokenRepository.findUserIdByTokenHash(tokenHash)
                 .orElseThrow(EmailVerificationService::invalidToken);
+        User user = userRepository.findByIdForUpdate(userId)
+                .orElseThrow(EmailVerificationService::invalidToken);
+        EmailVerificationToken token = tokenRepository.findByTokenHashForUpdate(tokenHash)
+                .orElseThrow(EmailVerificationService::invalidToken);
+        if (!token.getUserId().equals(userId)) {
+            throw invalidToken();
+        }
         Instant now = clock.instant();
         if (token.getConsumedAt() != null || !now.isBefore(token.getExpiresAt())) {
             throw invalidToken();
         }
-        User user = userRepository.findByIdForUpdate(token.getUserId())
-                .orElseThrow(EmailVerificationService::invalidToken);
         if (user.getStatus() != UserStatus.PENDING_VERIFICATION && user.getStatus() != UserStatus.ACTIVE) {
             throw invalidToken();
         }

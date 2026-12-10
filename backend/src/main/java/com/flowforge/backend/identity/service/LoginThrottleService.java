@@ -48,14 +48,24 @@ public class LoginThrottleService {
             return false;
         }
         String pairHash = pairHash(email, remoteAddress);
-        String addressHash = addressHash(remoteAddress);
         Boolean blocked = jdbcTemplate.queryForObject("""
                 SELECT EXISTS (
                     SELECT 1 FROM login_throttle_buckets
-                    WHERE bucket_hash IN (?, ?) AND blocked_until > CURRENT_TIMESTAMP
+                    WHERE bucket_hash = ? AND blocked_until > CURRENT_TIMESTAMP
                 )
-                """, Boolean.class, pairHash, addressHash);
+                """, Boolean.class, pairHash);
         return Boolean.TRUE.equals(blocked);
+    }
+
+    @Transactional
+    public boolean isSourceRateLimited(String remoteAddress) {
+        if (!properties.isEnabled()) {
+            return false;
+        }
+        Integer requests = jdbcTemplate.queryForObject(UPSERT_FAILURE, Integer.class, addressHash(remoteAddress),
+                properties.getFailureWindowSeconds(), properties.getFailureWindowSeconds());
+        cleanupOccasionally();
+        return requests != null && requests > properties.getAddressRequestThreshold();
     }
 
     @Transactional
@@ -64,7 +74,6 @@ public class LoginThrottleService {
             return;
         }
         recordBucketFailure(pairHash(email, remoteAddress), properties.getPairFailureThreshold());
-        recordBucketFailure(addressHash(remoteAddress), properties.getAddressFailureThreshold());
         cleanupOccasionally();
     }
 

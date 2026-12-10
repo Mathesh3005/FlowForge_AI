@@ -22,6 +22,7 @@ public class IdentityService {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final EmailVerificationService emailVerificationService;
+    private final EmailVerificationResendRateLimiter emailVerificationResendRateLimiter;
 
     private static final Pattern EMAIL_PATTERN =
             Pattern.compile("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$");
@@ -29,11 +30,13 @@ public class IdentityService {
     public IdentityService(
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
-            EmailVerificationService emailVerificationService
+            EmailVerificationService emailVerificationService,
+            EmailVerificationResendRateLimiter emailVerificationResendRateLimiter
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.emailVerificationService = emailVerificationService;
+        this.emailVerificationResendRateLimiter = emailVerificationResendRateLimiter;
     }
 
     @Transactional
@@ -79,13 +82,17 @@ public class IdentityService {
     }
 
     @Transactional
-    public void requestEmailVerification(String email) {
+    public void requestEmailVerification(String email, String remoteAddress) {
         String normalizedEmail = normalizeEmail(email);
-        userRepository.findByEmail(normalizedEmail)
+        Optional<User> eligibleUser = userRepository.findByEmail(normalizedEmail)
                 .filter(user -> !user.isEmailVerified())
                 .filter(user -> user.getStatus() == UserStatus.PENDING_VERIFICATION
-                        || user.getStatus() == UserStatus.ACTIVE)
-                .ifPresent(emailVerificationService::issue);
+                        || user.getStatus() == UserStatus.ACTIVE);
+        boolean withinResendLimits = emailVerificationResendRateLimiter.tryAcquire(
+                eligibleUser.map(User::getId).orElse(null), remoteAddress);
+        if (withinResendLimits) {
+            eligibleUser.ifPresent(emailVerificationService::issue);
+        }
     }
 
     public void verifyEmail(String token) {

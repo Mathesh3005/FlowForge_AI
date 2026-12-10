@@ -30,6 +30,11 @@ public class TenantAccessService {
                 .orElseThrow(() -> notFound());
     }
 
+    @Transactional
+    public void lockTenantForMembershipMutation(UUID tenantId) {
+        tenantRepository.findByIdForUpdate(tenantId).orElseThrow(TenantAccessService::notFound);
+    }
+
     @Transactional(readOnly = true)
     public TenantMembership requireActiveMembership(UUID userId, UUID tenantId) {
         TenantMembership membership = membershipRepository.findByTenantIdAndUserId(tenantId, userId)

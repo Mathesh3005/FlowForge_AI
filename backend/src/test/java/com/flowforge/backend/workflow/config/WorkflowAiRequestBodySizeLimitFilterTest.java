@@ -3,6 +3,8 @@ package com.flowforge.backend.workflow.config;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -36,9 +38,15 @@ class WorkflowAiRequestBodySizeLimitFilterTest {
         }
     }
 
-    @Test
-    void rejectsStreamingRequestAboveLimitWithSanitized413() throws Exception {
-        MockHttpServletRequest request = request(LIMIT + 1);
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "/api/v1/tenants/tenant/workflows/workflow/ai-drafts",
+            "/api/v1/tenants/tenant/workflows/workflow/ai-assistant/messages",
+            "/api/v1/tenants/tenant/workflow-instances/instance/ai-failure-explanation",
+            "/api/v1/tenants/tenant/workflows/workflow/ai-optimization"
+    })
+    void rejectsStreamingRequestAboveLimitWithSanitized413ForEveryAiEndpoint(String path) throws Exception {
+        MockHttpServletRequest request = request(path, LIMIT + 1);
         MockHttpServletResponse response = new MockHttpServletResponse();
         HttpServletRequest unknownLengthRequest = new HttpServletRequestWrapper(request) {
             @Override
@@ -67,10 +75,14 @@ class WorkflowAiRequestBodySizeLimitFilterTest {
     }
 
     private static MockHttpServletRequest request(int bodySize) {
+        return request(URI, bodySize);
+    }
+
+    private static MockHttpServletRequest request(String path, int bodySize) {
         String prefix = "{\"prompt\":\"";
         String suffix = "\"}";
         String body = prefix + "x".repeat(bodySize - prefix.length() - suffix.length()) + suffix;
-        MockHttpServletRequest request = new MockHttpServletRequest("POST", URI);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", path);
         request.setContentType("application/json");
         request.setContent(body.getBytes(StandardCharsets.UTF_8));
         return request;

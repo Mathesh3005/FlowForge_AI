@@ -29,6 +29,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -112,9 +113,19 @@ public class  WorkflowController {
     @GetMapping("/{workflowId}/versions")
     @PreAuthorize("@tenantAuthorization.hasPermission(#p0, authentication, 'WORKFLOW_READ')")
     public List<WorkflowVersionSummaryResponse> history(@PathVariable UUID tenantId,
-                                                        @PathVariable UUID workflowId,
-                                                        @AuthenticationPrincipal IdentityPrincipal principal) {
+                                                         @PathVariable UUID workflowId,
+                                                         @AuthenticationPrincipal IdentityPrincipal principal) {
         return versionService.history(principal.getUserId(), tenantId, workflowId);
+    }
+
+    @GetMapping("/{workflowId}/versions/page")
+    @PreAuthorize("@tenantAuthorization.hasPermission(#p0, authentication, 'WORKFLOW_READ')")
+    public PageResponse<WorkflowVersionSummaryResponse> historyPage(@PathVariable UUID tenantId,
+                                                                     @PathVariable UUID workflowId,
+                                                                     @RequestParam(defaultValue = "0") int page,
+                                                                     @RequestParam(defaultValue = "50") int size,
+                                                                     @AuthenticationPrincipal IdentityPrincipal principal) {
+        return versionService.history(principal.getUserId(), tenantId, workflowId, page, size);
     }
 
     @GetMapping("/{workflowId}/versions/{versionId}")

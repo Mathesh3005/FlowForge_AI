@@ -13,9 +13,17 @@ import java.util.UUID;
 
 public interface EmailVerificationTokenRepository extends JpaRepository<EmailVerificationToken, UUID> {
 
+    @Query("select token.userId from EmailVerificationToken token where token.tokenHash = :tokenHash")
+    Optional<UUID> findUserIdByTokenHash(@Param("tokenHash") String tokenHash);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select token from EmailVerificationToken token where token.tokenHash = :tokenHash")
     Optional<EmailVerificationToken> findByTokenHashForUpdate(@Param("tokenHash") String tokenHash);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select token from EmailVerificationToken token where token.userId = :userId "
+            + "and token.consumedAt is null")
+    Optional<EmailVerificationToken> findPendingByUserIdForUpdate(@Param("userId") UUID userId);
 
     @Modifying
     @Query("delete from EmailVerificationToken token where token.userId = :userId and token.consumedAt is null")

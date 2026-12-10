@@ -1,5 +1,7 @@
 package com.flowforge.backend.workflow.service;
 
+import com.flowforge.backend.audit.service.AuditEventService;
+
 import com.flowforge.backend.common.dto.PageResponse;
 import com.flowforge.backend.common.exception.ApiException;
 import com.flowforge.backend.common.tenant.TenantAccessService;
@@ -15,8 +17,10 @@ import com.flowforge.backend.workflow.entity.WorkflowStatus;
 import com.flowforge.backend.workflow.entity.WorkflowVersion;
 import com.flowforge.backend.workflow.entity.WorkflowVersionStatus;
 import com.flowforge.backend.workflow.repository.WorkflowDefinitionRepository;
+import com.flowforge.backend.workflow.repository.LatestWorkflowVersionProjection;
 import com.flowforge.backend.workflow.repository.WorkflowVersionRepository;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
@@ -28,24 +32,30 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class WorkflowDefinitionService {
 
     private static final Set<String> SORT_FIELDS = Set.of("name", "status", "createdAt", "updatedAt");
+    private static final int VERSION_HISTORY_PAGE_SIZE = 100;
 
     private final WorkflowDefinitionRepository workflowRepository;
     private final WorkflowVersionRepository versionRepository;
     private final TenantAccessService tenantAccessService;
     private final RbacService rbacService;
+    private final AuditEventService auditEventService;
 
     public WorkflowDefinitionService(WorkflowDefinitionRepository workflowRepository,
                                      WorkflowVersionRepository versionRepository,
-                                     TenantAccessService tenantAccessService, RbacService rbacService) {
+                                     TenantAccessService tenantAccessService, RbacService rbacService,
+                                     AuditEventService auditEventService) {
         this.workflowRepository = workflowRepository;
         this.versionRepository = versionRepository;
         this.tenantAccessService = tenantAccessService;
         this.rbacService = rbacService;
+        this.auditEventService = auditEventService;
     }
 
     @Transactional
@@ -57,6 +67,8 @@ public class WorkflowDefinitionService {
                     actor.getId(), request.name().trim(), normalizeOptional(request.description())));
             versionRepository.saveAndFlush(new WorkflowVersion(tenantId, definition.getId(), 1, actor.getId(),
                     triggerType, Map.of("type", "object"), Map.of()));
+            auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "WORKFLOW_CREATED",
+                    "WORKFLOW", definition.getId(), Map.of("status", WorkflowStatus.DRAFT.name(), "versionNumber", 1));
             return toSummary(definition, 1);
         } catch (DataIntegrityViolationException exception) {
             throw new ApiException(HttpStatus.CONFLICT, "WORKFLOW_CREATE_CONFLICT",
@@ -67,25 +79,31 @@ public class WorkflowDefinitionService {
     @Transactional
     public WorkflowSummaryResponse update(UUID actorUserId, UUID tenantId, UUID workflowId,
                                           WorkflowUpdateRequest request) {
-        requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
+        TenantMembership actor = requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
         WorkflowDefinition definition = lockDefinition(tenantId, workflowId);
         if (definition.getStatus() == WorkflowStatus.ARCHIVED) {
             throw conflict("WORKFLOW_ARCHIVED", "An archived workflow must be activated before it can be edited.");
         }
         definition.update(request.name().trim(), normalizeOptional(request.description()));
-        return toSummary(workflowRepository.saveAndFlush(definition), latestVersionNumber(tenantId, workflowId));
+        WorkflowDefinition updated = workflowRepository.saveAndFlush(definition);
+        auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "WORKFLOW_UPDATED",
+                "WORKFLOW", workflowId, Map.of("status", updated.getStatus().name()));
+        return toSummary(updated, latestVersionNumber(tenantId, workflowId));
     }
 
     @Transactional(readOnly = true)
     public WorkflowDetailResponse get(UUID actorUserId, UUID tenantId, UUID workflowId) {
         requirePermission(actorUserId, tenantId, "WORKFLOW_READ");
         WorkflowDefinition definition = findDefinition(tenantId, workflowId);
-        List<WorkflowVersionSummaryResponse> versions = versionRepository
-                .findByTenantIdAndWorkflowDefinitionIdOrderByVersionNumberDesc(tenantId, workflowId)
-                .stream().map(WorkflowDefinitionService::toVersionSummary).toList();
+        Page<WorkflowVersion> versionPage = versionRepository
+                .findByTenantIdAndWorkflowDefinitionIdOrderByVersionNumberDesc(tenantId, workflowId,
+                        PageRequest.of(0, VERSION_HISTORY_PAGE_SIZE));
+        List<WorkflowVersionSummaryResponse> versions = versionPage.getContent().stream()
+                .map(WorkflowDefinitionService::toVersionSummary).toList();
         return new WorkflowDetailResponse(definition.getId(), definition.getTenantId(), definition.getName(),
                 definition.getDescription(), definition.getStatus(), definition.getCurrentPublishedVersionId(),
                 versions.isEmpty() ? 0 : versions.getFirst().versionNumber(), versions,
+                versionPage.getTotalElements() > versionPage.getNumberOfElements(),
                 definition.getCreatedAt(), definition.getUpdatedAt());
     }
 
@@ -111,15 +129,21 @@ public class WorkflowDefinitionService {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_SORT", "Sort direction must be asc or desc.");
         }
         String normalizedSearch = normalizeOptional(search);
-        return PageResponse.from(workflowRepository.search(tenantId, status,
+        Page<WorkflowDefinition> definitions = workflowRepository.search(tenantId, status,
                         normalizedSearch == null ? "" : normalizedSearch,
-                        PageRequest.of(page, size, Sort.by(sortDirection, sort)))
-                .map(definition -> toSummary(definition, latestVersionNumber(tenantId, definition.getId()))));
+                        PageRequest.of(page, size, Sort.by(sortDirection, sort)));
+        List<UUID> workflowIds = definitions.getContent().stream().map(WorkflowDefinition::getId).toList();
+        Map<UUID, Integer> latestVersionNumbers = workflowIds.isEmpty() ? Map.of()
+                : versionRepository.findLatestVersionNumbers(tenantId, workflowIds).stream()
+                .collect(Collectors.toMap(LatestWorkflowVersionProjection::getWorkflowDefinitionId,
+                        LatestWorkflowVersionProjection::getVersionNumber));
+        return PageResponse.from(definitions.map(definition -> toSummary(definition,
+                latestVersionNumbers.getOrDefault(definition.getId(), 0))));
     }
 
     @Transactional
     public WorkflowSummaryResponse activate(UUID actorUserId, UUID tenantId, UUID workflowId) {
-        requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
+        TenantMembership actor = requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
         WorkflowDefinition definition = lockDefinition(tenantId, workflowId);
         if (definition.getStatus() == WorkflowStatus.PUBLISHED) {
             return toSummary(definition, latestVersionNumber(tenantId, workflowId));
@@ -131,15 +155,21 @@ public class WorkflowDefinitionService {
             throw conflict("PUBLISHED_VERSION_REQUIRED", "A workflow requires a published version before activation.");
         }
         definition.activate();
-        return toSummary(workflowRepository.saveAndFlush(definition), latestVersionNumber(tenantId, workflowId));
+        WorkflowDefinition activated = workflowRepository.saveAndFlush(definition);
+        auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "WORKFLOW_ACTIVATED",
+                "WORKFLOW", workflowId, Map.of("status", activated.getStatus().name()));
+        return toSummary(activated, latestVersionNumber(tenantId, workflowId));
     }
 
     @Transactional
     public WorkflowSummaryResponse archive(UUID actorUserId, UUID tenantId, UUID workflowId) {
-        requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
+        TenantMembership actor = requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
         WorkflowDefinition definition = lockDefinition(tenantId, workflowId);
         definition.archive();
-        return toSummary(workflowRepository.saveAndFlush(definition), latestVersionNumber(tenantId, workflowId));
+        WorkflowDefinition archived = workflowRepository.saveAndFlush(definition);
+        auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "WORKFLOW_ARCHIVED",
+                "WORKFLOW", workflowId, Map.of("status", archived.getStatus().name()));
+        return toSummary(archived, latestVersionNumber(tenantId, workflowId));
     }
 
     WorkflowDefinition lockDefinition(UUID tenantId, UUID workflowId) {

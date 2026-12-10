@@ -48,7 +48,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = "flowforge.identity.registration-enabled=true")
+@SpringBootTest(properties = {"flowforge.identity.registration-enabled=true",
+        "flowforge.workflow.dispatcher.fixed-delay-ms=3600000"})
 @AutoConfigureMockMvc
 class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
 
@@ -105,6 +106,7 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
                 .andReturn();
         UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
                 .path("id").asString());
+        assertEquals(1, countPayloadAccessEvents(tenantId, instanceId));
         String contextSecret = "context-sensitive-value-" + UUID.randomUUID();
         String outputSecret = "output-sensitive-value-" + UUID.randomUUID();
         jdbcTemplate.update("UPDATE workflow_instances SET context_data = ?::jsonb, output_data = ?::jsonb WHERE id = ?",
@@ -112,6 +114,13 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
                 objectMapper.writeValueAsString(Map.of("secret", outputSecret)), instanceId);
 
         assertPayloadVisible(tenantAdministrator, tenantId, instanceId, inputSecret, contextSecret, outputSecret);
+        assertEquals(2, countPayloadAccessEvents(tenantId, instanceId));
+        String auditMetadata = jdbcTemplate.queryForObject("SELECT metadata::text FROM audit_logs " +
+                "WHERE tenant_id = ? AND action = 'WORKFLOW_EXECUTION_PAYLOAD_ACCESSED' " +
+                "AND resource_id = ? ORDER BY occurred_at DESC LIMIT 1", String.class, tenantId, instanceId);
+        assertFalse(auditMetadata.contains(inputSecret));
+        assertFalse(auditMetadata.contains(contextSecret));
+        assertFalse(auditMetadata.contains(outputSecret));
 
         TestUser workflowAdministrator = createUser();
         grantBuiltInRole(tenantAdministrator, workflowAdministrator, tenantId, "WORKFLOW_ADMIN");
@@ -123,11 +132,15 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
         assertPayloadHidden(workflowAdministrator, tenantId, instanceId);
         assertPayloadHidden(manager, tenantId, instanceId);
         assertPayloadHidden(auditor, tenantId, instanceId);
+        assertEquals(2, countPayloadAccessEvents(tenantId, instanceId));
 
         MvcResult cancelled = mockMvc.perform(post(INSTANCES + "/{instanceId}/cancel", tenantId, instanceId)
                         .session(workflowAdministrator.session()).with(csrf()))
                 .andExpect(status().isOk()).andReturn();
         assertPayloadFieldsAbsent(cancelled.getResponse().getContentAsString());
+        assertEquals(1, jdbcTemplate.queryForObject("SELECT count(*) FROM audit_logs WHERE tenant_id = ? " +
+                "AND action = 'WORKFLOW_EXECUTION_CANCELLED' AND resource_id = ?", Integer.class,
+                tenantId, instanceId));
 
         mockMvc.perform(get(INSTANCES + "/{instanceId}/steps", tenantId, instanceId)
                         .session(auditor.session()))
@@ -435,6 +448,7 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
         assertEquals("RETRY_EXHAUSTED", execution.getErrorCode());
         assertEquals("FAILED", workflowInstanceRepository.findByTenantIdAndId(tenantId, instanceId)
                 .orElseThrow().getStatus().name());
+        assertEquals(1, countWorkflowAuditEvents(tenantId, instanceId, "WORKFLOW_EXECUTION_FAILED"));
         assertEquals(3, stepAttemptRepository.findByTenantIdAndStepExecutionIdOrderByAttemptNumberAsc(
                 tenantId, executionId).size());
         mockMvc.perform(get("/api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/steps", tenantId, instanceId)
@@ -523,6 +537,7 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"))
                 .andExpect(jsonPath("$.outputData.route").value("matched"));
+        assertEquals(1, countWorkflowAuditEvents(tenantId, instanceId, "WORKFLOW_EXECUTION_COMPLETED"));
     }
 
     @Test
@@ -709,6 +724,7 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("REJECTED"));
         mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("FAILED"));
+        assertEquals(1, countWorkflowAuditEvents(tenantId, instanceId, "WORKFLOW_EXECUTION_FAILED"));
         mockMvc.perform(get("/api/v1/tenants/{tenantId}/approval-tasks/{taskId}/decisions", tenantId, taskId)
                         .session(owner.session()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$[0].decision").value("REJECTED"));
@@ -1053,6 +1069,17 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
         assertEquals(inputSecret, response.path("inputData").path("name").asString());
         assertEquals(contextSecret, response.path("contextData").path("secret").asString());
         assertEquals(outputSecret, response.path("outputData").path("secret").asString());
+    }
+
+    private int countPayloadAccessEvents(UUID tenantId, UUID instanceId) {
+        return jdbcTemplate.queryForObject("SELECT count(*) FROM audit_logs WHERE tenant_id = ? " +
+                "AND action = 'WORKFLOW_EXECUTION_PAYLOAD_ACCESSED' AND resource_id = ?", Integer.class,
+                tenantId, instanceId);
+    }
+
+    private int countWorkflowAuditEvents(UUID tenantId, UUID instanceId, String eventType) {
+        return jdbcTemplate.queryForObject("SELECT count(*) FROM audit_logs WHERE tenant_id = ? " +
+                "AND action = ? AND resource_id = ?", Integer.class, tenantId, eventType, instanceId);
     }
 
     private void assertPayloadHidden(TestUser actor, UUID tenantId, UUID instanceId) throws Exception {

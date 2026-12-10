@@ -7,7 +7,8 @@ public record CurrentUserResponse(
         UUID id,
         String displayName,
         String email,
-        List<MembershipSummary> memberships
+        List<MembershipSummary> memberships,
+        boolean membershipsTruncated
 ) {
     public CurrentUserResponse {
         memberships = List.copyOf(memberships);

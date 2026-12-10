@@ -1,5 +1,8 @@
 package com.flowforge.backend.workflow.service;
 
+import com.flowforge.backend.audit.service.AuditEventService;
+
+import com.flowforge.backend.common.dto.PageResponse;
 import com.flowforge.backend.common.exception.ApiException;
 import com.flowforge.backend.common.tenant.TenantAccessService;
 import com.flowforge.backend.membership.entity.TenantMembership;
@@ -24,6 +27,8 @@ import com.flowforge.backend.workflow.repository.WorkflowStepRepository;
 import com.flowforge.backend.workflow.repository.WorkflowTransitionRepository;
 import com.flowforge.backend.workflow.repository.WorkflowVersionRepository;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -46,13 +51,14 @@ public class WorkflowVersionService {
     private final TenantAccessService tenantAccessService;
     private final RbacService rbacService;
     private final WorkflowGraphValidator graphValidator;
+    private final AuditEventService auditEventService;
 
     public WorkflowVersionService(WorkflowDefinitionRepository workflowRepository,
                                   WorkflowVersionRepository versionRepository,
                                   WorkflowStepRepository stepRepository,
                                   WorkflowTransitionRepository transitionRepository,
                                   TenantAccessService tenantAccessService, RbacService rbacService,
-                                  WorkflowGraphValidator graphValidator) {
+                                  WorkflowGraphValidator graphValidator, AuditEventService auditEventService) {
         this.workflowRepository = workflowRepository;
         this.versionRepository = versionRepository;
         this.stepRepository = stepRepository;
@@ -60,6 +66,7 @@ public class WorkflowVersionService {
         this.tenantAccessService = tenantAccessService;
         this.rbacService = rbacService;
         this.graphValidator = graphValidator;
+        this.auditEventService = auditEventService;
     }
 
     @Transactional
@@ -82,6 +89,8 @@ public class WorkflowVersionService {
         if (source != null) {
             copyGraph(tenantId, source.getId(), version.getId());
         }
+        auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "WORKFLOW_VERSION_CREATED",
+                "WORKFLOW_VERSION", version.getId(), Map.of("versionNumber", version.getVersionNumber()));
         return toResponse(version, tenantId);
     }
 
@@ -136,7 +145,11 @@ public class WorkflowVersionService {
                             stepIds.get(transition.targetStepKey()), transition.condition(), transition.priority()))
                     .toList();
             transitionRepository.saveAllAndFlush(transitions);
-            return toResponse(versionRepository.saveAndFlush(version), tenantId);
+            WorkflowVersion savedVersion = versionRepository.saveAndFlush(version);
+            auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "WORKFLOW_VERSION_CREATED",
+                    "WORKFLOW_VERSION", savedVersion.getId(),
+                    Map.of("versionNumber", savedVersion.getVersionNumber()));
+            return toResponse(savedVersion, tenantId);
         } catch (DataIntegrityViolationException exception) {
             throw new ApiException(HttpStatus.CONFLICT, "WORKFLOW_DEFINITION_CONFLICT",
                     "The generated workflow definition contains conflicting graph records.", exception);
@@ -145,10 +158,22 @@ public class WorkflowVersionService {
 
     @Transactional(readOnly = true)
     public List<WorkflowVersionSummaryResponse> history(UUID actorUserId, UUID tenantId, UUID workflowId) {
+        return history(actorUserId, tenantId, workflowId, 0, 100).content();
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<WorkflowVersionSummaryResponse> history(UUID actorUserId, UUID tenantId, UUID workflowId,
+                                                                 int page, int size) {
         requirePermission(actorUserId, tenantId, "WORKFLOW_READ");
+        if (page < 0 || size < 1 || size > 100) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_PAGE",
+                    "Page must be non-negative and size must be between 1 and 100.");
+        }
         workflowRepository.findByTenantIdAndId(tenantId, workflowId).orElseThrow(WorkflowVersionService::notFound);
-        return versionRepository.findByTenantIdAndWorkflowDefinitionIdOrderByVersionNumberDesc(tenantId, workflowId)
-                .stream().map(WorkflowVersionService::toSummary).toList();
+        Page<WorkflowVersion> versions = versionRepository
+                .findByTenantIdAndWorkflowDefinitionIdOrderByVersionNumberDesc(tenantId, workflowId,
+                        PageRequest.of(page, size));
+        return PageResponse.from(versions.map(WorkflowVersionService::toSummary));
     }
 
     @Transactional(readOnly = true)
@@ -161,7 +186,7 @@ public class WorkflowVersionService {
     @Transactional
     public WorkflowVersionResponse updateDefinition(UUID actorUserId, UUID tenantId, UUID workflowId, UUID versionId,
                                                     WorkflowDefinitionUpdateRequest request) {
-        requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
+        TenantMembership actor = requirePermission(actorUserId, tenantId, "WORKFLOW_UPDATE");
         WorkflowDefinition definition = lockDefinition(tenantId, workflowId);
         requireNotArchived(definition);
         WorkflowVersion version = lockVersion(tenantId, workflowId, versionId);
@@ -189,7 +214,11 @@ public class WorkflowVersionService {
                             stepIds.get(transition.targetStepKey()), transition.condition(), transition.priority()))
                     .toList();
             transitionRepository.saveAllAndFlush(transitions);
-            return toResponse(versionRepository.saveAndFlush(version), tenantId);
+            WorkflowVersion savedVersion = versionRepository.saveAndFlush(version);
+            auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "WORKFLOW_VERSION_UPDATED",
+                    "WORKFLOW_VERSION", savedVersion.getId(),
+                    Map.of("versionNumber", savedVersion.getVersionNumber()));
+            return toResponse(savedVersion, tenantId);
         } catch (DataIntegrityViolationException exception) {
             throw new ApiException(HttpStatus.CONFLICT, "WORKFLOW_DEFINITION_CONFLICT",
                     "The workflow definition contains duplicate or conflicting graph records.", exception);
@@ -220,7 +249,12 @@ public class WorkflowVersionService {
         definition.publish(version.getId());
         try {
             workflowRepository.saveAndFlush(definition);
-            return toResponse(versionRepository.saveAndFlush(version), tenantId);
+            WorkflowVersion publishedVersion = versionRepository.saveAndFlush(version);
+            auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "WORKFLOW_PUBLISHED",
+                    "WORKFLOW_VERSION", publishedVersion.getId(),
+                    Map.of("versionNumber", publishedVersion.getVersionNumber(), "status",
+                            WorkflowVersionStatus.PUBLISHED.name()));
+            return toResponse(publishedVersion, tenantId);
         } catch (DataIntegrityViolationException exception) {
             throw new ApiException(HttpStatus.CONFLICT, "WORKFLOW_PUBLICATION_CONFLICT",
                     "The workflow version could not be published concurrently.", exception);
@@ -229,7 +263,7 @@ public class WorkflowVersionService {
 
     @Transactional
     public WorkflowVersionResponse retire(UUID actorUserId, UUID tenantId, UUID workflowId, UUID versionId) {
-        requirePermission(actorUserId, tenantId, "WORKFLOW_PUBLISH");
+        TenantMembership actor = requirePermission(actorUserId, tenantId, "WORKFLOW_PUBLISH");
         WorkflowDefinition definition = lockDefinition(tenantId, workflowId);
         WorkflowVersion version = lockVersion(tenantId, workflowId, versionId);
         if (version.getStatus() == WorkflowVersionStatus.RETIRED) {
@@ -240,7 +274,12 @@ public class WorkflowVersionService {
             definition.clearCurrentPublishedVersion();
             workflowRepository.saveAndFlush(definition);
         }
-        return toResponse(versionRepository.saveAndFlush(version), tenantId);
+        WorkflowVersion retiredVersion = versionRepository.saveAndFlush(version);
+        auditEventService.recordUserEvent(tenantId, actorUserId, actor.getId(), "WORKFLOW_VERSION_RETIRED",
+                "WORKFLOW_VERSION", retiredVersion.getId(),
+                Map.of("versionNumber", retiredVersion.getVersionNumber(), "status",
+                        WorkflowVersionStatus.RETIRED.name()));
+        return toResponse(retiredVersion, tenantId);
     }
 
     WorkflowVersion lockVersion(UUID tenantId, UUID workflowId, UUID versionId) {

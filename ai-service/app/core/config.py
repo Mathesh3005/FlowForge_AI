@@ -86,6 +86,10 @@ class Settings(BaseSettings):
             errors.append("GEMINI_API_KEY is missing or is a placeholder.")
         elif self.ai_provider == "openai" and not self.openai_key_configured:
             errors.append("OPENAI_API_KEY is missing or is a placeholder.")
+        if self.ai_provider != "gemini":
+            errors.append(
+                "The configured AI provider does not support structured output required by workflow features."
+            )
         if not self.service_secret_configured:
             errors.append("AI_SERVICE_SHARED_SECRET is missing, too short, or a placeholder.")
         return tuple(errors)

@@ -13,8 +13,8 @@ public class LoginThrottleProperties {
     private String hashSecret = "local-development-login-throttle-key";
     @Min(1) @Max(100)
     private int pairFailureThreshold = 5;
-    @Min(1) @Max(10_000)
-    private int addressFailureThreshold = 30;
+    @Min(1) @Max(100_000)
+    private int addressRequestThreshold = 300;
     @Min(1) @Max(86_400)
     private int failureWindowSeconds = 900;
     @Min(1) @Max(3_600)
@@ -46,12 +46,12 @@ public class LoginThrottleProperties {
         this.pairFailureThreshold = pairFailureThreshold;
     }
 
-    public int getAddressFailureThreshold() {
-        return addressFailureThreshold;
+    public int getAddressRequestThreshold() {
+        return addressRequestThreshold;
     }
 
-    public void setAddressFailureThreshold(int addressFailureThreshold) {
-        this.addressFailureThreshold = addressFailureThreshold;
+    public void setAddressRequestThreshold(int addressRequestThreshold) {
+        this.addressRequestThreshold = addressRequestThreshold;
     }
 
     public int getFailureWindowSeconds() {

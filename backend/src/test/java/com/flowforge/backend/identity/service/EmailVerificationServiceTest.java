@@ -21,10 +21,9 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -52,7 +51,10 @@ class EmailVerificationServiceTest {
     @Test
     void rejectsExpiredTokensWithoutChangingUserState() {
         UUID userId = UUID.randomUUID();
+        User user = User.pendingVerification("person@example.com", "password-hash", "Person");
         EmailVerificationToken token = new EmailVerificationToken(userId, "stored-hash", NOW.minusSeconds(1));
+        when(tokenRepository.findUserIdByTokenHash(anyString())).thenReturn(Optional.of(userId));
+        when(userRepository.findByIdForUpdate(userId)).thenReturn(Optional.of(user));
         when(tokenRepository.findByTokenHashForUpdate(anyString())).thenReturn(Optional.of(token));
 
         IdentityException exception = assertThrows(IdentityException.class,
@@ -60,7 +62,8 @@ class EmailVerificationServiceTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, exception.getStatus());
         assertEquals("INVALID_VERIFICATION_TOKEN", exception.getCode());
-        verify(userRepository, never()).findByIdForUpdate(userId);
+        assertEquals("PENDING_VERIFICATION", user.getStatus().name());
+        assertNull(token.getConsumedAt());
     }
 
     @Test
@@ -68,6 +71,7 @@ class EmailVerificationServiceTest {
         UUID userId = UUID.randomUUID();
         User user = User.pendingVerification("person@example.com", "password-hash", "Person");
         EmailVerificationToken token = new EmailVerificationToken(userId, "stored-hash", NOW.plusSeconds(60));
+        when(tokenRepository.findUserIdByTokenHash(anyString())).thenReturn(Optional.of(userId));
         when(tokenRepository.findByTokenHashForUpdate(anyString())).thenReturn(Optional.of(token));
         when(userRepository.findByIdForUpdate(userId)).thenReturn(Optional.of(user));
 

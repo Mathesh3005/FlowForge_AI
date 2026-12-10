@@ -27,7 +27,8 @@ public class WorkflowAiDataProcessingPolicy {
             "createdbymembershipid");
     private static final Set<String> SENSITIVE_FIELD_PATHS = Set.of("configurationvalue", "conditionvalue");
     private static final Pattern SECRET_ASSIGNMENT = Pattern.compile(
-            "(?i)\\b(password|passphrase|secret|token|api[ _-]?key|authorization|cookie|credential)\\b"
+            "(?i)\\b([A-Z0-9_-]*(?:PASSWORD|PASS(?:[_-]?PHRASE)?|SECRET|TOKEN|API[_-]?KEY|ACCESS[_-]?KEY|"
+                    + "PRIVATE[_-]?KEY|AUTHORIZATION|COOKIE|CREDENTIAL)[A-Z0-9_-]*)\\b"
                     + "(\\s*[:=]\\s*)(?:\"[^\"]*\"|'[^']*'|[^\\s,;]+)");
     private static final Pattern BEARER_CREDENTIAL = Pattern.compile("(?i)\\bBearer\\s+[^\\s,;]+");
     private static final Pattern EMAIL = Pattern.compile(
@@ -36,7 +37,16 @@ public class WorkflowAiDataProcessingPolicy {
     private static final Pattern SOCIAL_SECURITY_NUMBER = Pattern.compile("(?<!\\d)\\d{3}[- ]?\\d{2}[- ]?\\d{4}(?!\\d)");
     private static final Pattern PAYMENT_CARD_NUMBER = Pattern.compile("(?<!\\d)(?:\\d[ -]?){13,19}(?!\\d)");
     private static final Pattern COMMON_API_KEY = Pattern.compile(
-            "\\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,})\\b");
+            "(?i)\\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|"
+                    + "gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+                    + "glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
+                    + "(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|"
+                    + "(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA|ASCA)[A-Z0-9]{16})\\b");
+    private static final Pattern JSON_WEB_TOKEN = Pattern.compile(
+            "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b");
+    private static final Pattern PRIVATE_KEY = Pattern.compile(
+            "-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\\s\\S]*?-----END "
+                    + "(?:RSA |EC |OPENSSH )?PRIVATE KEY-----");
     private static final Pattern URL_QUERY = Pattern.compile("(?i)(https?://[^?\\s]+)\\?[^\\s]+");
 
     private final WorkflowAiDataProcessingProperties properties;
@@ -64,7 +74,9 @@ public class WorkflowAiDataProcessingPolicy {
         }
         String sanitized = BEARER_CREDENTIAL.matcher(value).replaceAll("Bearer [REDACTED]");
         sanitized = SECRET_ASSIGNMENT.matcher(sanitized).replaceAll("$1$2[REDACTED]");
+        sanitized = PRIVATE_KEY.matcher(sanitized).replaceAll("[REDACTED_PRIVATE_KEY]");
         sanitized = COMMON_API_KEY.matcher(sanitized).replaceAll("[REDACTED_SECRET]");
+        sanitized = JSON_WEB_TOKEN.matcher(sanitized).replaceAll("[REDACTED_TOKEN]");
         sanitized = URL_QUERY.matcher(sanitized).replaceAll("$1?[REDACTED]");
         sanitized = EMAIL.matcher(sanitized).replaceAll("[REDACTED_EMAIL]");
         sanitized = PHONE_NUMBER.matcher(sanitized).replaceAll("[REDACTED_PHONE]");
