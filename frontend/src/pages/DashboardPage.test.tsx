@@ -26,6 +26,7 @@ const tenantId = "37f640b8-7976-489c-a504-38bc34f77954";
 const secondTenantId = "7465e5fb-2efc-4418-8fee-dd9cedad604b";
 const permissions = [
   "WORKFLOW_READ",
+  "WORKFLOW_CREATE",
   "WORKFLOW_RUN_READ",
   "APPROVAL_TASK_READ",
 ];
@@ -131,6 +132,15 @@ function defaultResponder({ path, params }: MockRequest): MockResponse {
       return { status: 200, data: page([], count, 1) };
     }
     return { status: 200, data: page([execution], 3) };
+  }
+  if (path.endsWith("/workflow-instances/status-counts")) {
+    return {
+      status: 200,
+      data: statuses.map((status) => ({
+        status,
+        count: status === "RUNNING" ? 1 : status === "FAILED" ? 2 : 0,
+      })),
+    };
   }
   if (path.endsWith("/approval-tasks")) {
     return { status: 200, data: page([], 4, 1) };
@@ -254,24 +264,28 @@ describe("DashboardPage", () => {
     expect(getMetric("Failed executions").getByText("2")).toBeVisible();
     expect(
       screen.getByRole("link", { name: "Workflow run aaaaaaaa" }),
-    ).toHaveAttribute("href", "/executions");
+    ).toHaveAttribute("href", `/executions?tenantId=${tenantId}`);
     expect(
       screen.getByRole("progressbar", { name: "Running executions" }),
     ).toHaveAttribute("aria-valuenow", "33.33333333333333");
     expect(
       screen.getByRole("link", { name: "Create workflow" }),
-    ).toHaveAttribute("href", "/workflows");
+    ).toHaveAttribute("href", `/workflows?tenantId=${tenantId}`);
     expect(screen.getByTestId("dashboard-overview-grid")).toHaveClass(
       "grid-cols-1",
       "sm:grid-cols-2",
       "xl:grid-cols-5",
     );
     expect(requests.every(({ path }) => path.includes(tenantId))).toBe(true);
-    expect(statuses.every((status) =>
-      requests.some(({ path, params }) =>
-        path.endsWith("/workflow-instances") && params.get("status") === status,
+    expect(
+      requests.filter(({ path }) => path.endsWith("/workflow-instances/status-counts")),
+    ).toHaveLength(1);
+    expect(
+      requests.filter(
+        ({ path, params }) =>
+          path.endsWith("/workflow-instances") && params.has("status"),
       ),
-    )).toBe(true);
+    ).toHaveLength(0);
   });
 
   it("shows empty states when the APIs return no records", async () => {
@@ -281,6 +295,12 @@ describe("DashboardPage", () => {
       }
       if (path.endsWith("/workflow-instances")) {
         return { status: 200, data: page([], 0, 1) };
+      }
+      if (path.endsWith("/workflow-instances/status-counts")) {
+        return {
+          status: 200,
+          data: statuses.map((status) => ({ status, count: 0 })),
+        };
       }
       if (path.endsWith("/approval-tasks")) {
         return { status: 200, data: page([], 0, 1) };
@@ -333,6 +353,17 @@ describe("DashboardPage", () => {
     expect(requests).toHaveLength(0);
     expect(screen.getAllByText(/does not include/)).toHaveLength(3);
     expect(getMetric("Total workflows").getByText("—")).toBeVisible();
+  });
+
+  it("shows quick actions only when the selected membership has permission", async () => {
+    renderDashboard([
+      membership(tenantId, "Northwind", ["WORKFLOW_RUN_READ"]),
+    ]);
+
+    expect(await screen.findByRole("link", { name: "View executions" })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Create workflow" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "View workflows" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open approvals" })).not.toBeInTheDocument();
   });
 
   it("uses the selected active membership tenant for requests", async () => {

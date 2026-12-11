@@ -1,5 +1,6 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
+import { useSessionMutation } from "../../app/session-mutation";
 import { Button, ErrorState, LoadingState } from "../ui";
 import { getWorkflowErrorMessage } from "../../lib/workflow-errors";
 import {
@@ -114,7 +115,7 @@ export function WorkflowOptimizationPanel({ tenantId, workflowId, versions, canR
     enabled: canReadAnalytics,
     retry: false,
   });
-  const aiMutation = useMutation({
+  const aiMutation = useSessionMutation({
     mutationFn: (q: string) => optimizeWorkflow(tenantId, workflowId, { ...params, question: q }),
     onSuccess: (result, q) => { setAnalyses((current) => [...current, { question: q, result }]); setQuestion(""); setLastQuestion(""); },
     onError: (_error, q) => setLastQuestion(q),

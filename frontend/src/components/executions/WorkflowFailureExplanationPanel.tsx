@@ -1,5 +1,6 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { useSessionMutation } from "../../app/session-mutation";
 import { Button, ErrorState, LoadingState } from "../ui";
 import { getExecutionErrorMessage } from "../../lib/execution-errors";
 import {
@@ -182,7 +183,7 @@ export function WorkflowFailureExplanationPanel({
     queryKey: executionQueryKeys.steps(tenantId, instanceId),
     queryFn: () => getWorkflowExecutionEvidence(tenantId, instanceId),
   });
-  const explanationMutation = useMutation({
+  const explanationMutation = useSessionMutation({
     mutationFn: explainWorkflowFailure,
     onSuccess: (response, variables) => {
       setConversation((previous) => [...previous, { question: variables.question, response }]);

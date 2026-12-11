@@ -193,6 +193,34 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
     }
 
     @Test
+    void returnsTenantScopedStatusCountsIncludingStatusesWithNoInstances() throws Exception {
+        TestUser owner = createUser();
+        UUID tenantId = createTenant(owner);
+        PublishedWorkflow workflow = createPublishedWorkflow(owner, tenantId);
+        startWorkflowInstance(owner, tenantId, workflow);
+
+        mockMvc.perform(get(INSTANCES + "/status-counts", tenantId).session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(6))
+                .andExpect(jsonPath("$[0].status").value("PENDING"))
+                .andExpect(jsonPath("$[0].count").value(0))
+                .andExpect(jsonPath("$[1].status").value("RUNNING"))
+                .andExpect(jsonPath("$[1].count").value(1));
+
+        TestUser otherOwner = createUser();
+        UUID otherTenantId = createTenant(otherOwner);
+        PublishedWorkflow otherWorkflow = createPublishedWorkflow(otherOwner, otherTenantId);
+        startWorkflowInstance(otherOwner, otherTenantId, otherWorkflow);
+
+        mockMvc.perform(get(INSTANCES + "/status-counts", tenantId).session(owner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[1].count").value(1));
+        mockMvc.perform(get(INSTANCES + "/status-counts", otherTenantId).session(otherOwner.session()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[1].count").value(1));
+    }
+
+    @Test
     void rejectsExcessivelyNestedWorkflowInputBeforePersistingInstance() throws Exception {
         TestUser owner = createUser();
         UUID tenantId = createTenant(owner);
@@ -1101,6 +1129,16 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
             if (!executionDispatcher.dispatchOne()) return;
         }
         throw new AssertionError("Workflow dispatch did not drain pending test work.");
+    }
+
+    private void startWorkflowInstance(TestUser owner, UUID tenantId, PublishedWorkflow workflow) throws Exception {
+        mockMvc.perform(post(INSTANCES, tenantId).session(owner.session()).with(csrf())
+                                 .header("Idempotency-Key", "status-count-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(startRequest(workflow.workflowId(),
+                                Map.of("name", "Status count")))))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.status").value("RUNNING"));
     }
 
     private boolean awaitStepExecutionLockWait() throws InterruptedException {

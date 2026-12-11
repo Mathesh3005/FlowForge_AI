@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../app/auth-context";
+import { useSessionMutation } from "../app/session-mutation";
 import { WorkflowMetadataDialog } from "../components/workflows/WorkflowMetadataDialog";
 import {
   Badge,
@@ -155,7 +156,7 @@ export function WorkflowsPage() {
     retry: false,
   });
 
-  const createMutation = useMutation({
+  const createMutation = useSessionMutation({
     mutationFn: ({
       targetTenantId,
       request,

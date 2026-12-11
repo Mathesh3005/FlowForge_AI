@@ -1,7 +1,8 @@
 import { Menu } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { authQueryKey, useAuth } from "../app/auth-context";
+import { useAuth } from "../app/auth-context";
+import { clearSessionCache } from "../app/session-cache";
 import { Dropdown } from "../components/ui";
 import { logout } from "../lib/auth-api";
 import { getErrorMessage } from "../lib/utils";
@@ -17,7 +18,7 @@ export function Header({ onMenuClick }: HeaderProps) {
   const logoutMutation = useMutation({
     mutationFn: logout,
     onSuccess: () => {
-      queryClient.setQueryData(authQueryKey, null);
+      clearSessionCache(queryClient);
       navigate("/login", { replace: true });
     },
   });

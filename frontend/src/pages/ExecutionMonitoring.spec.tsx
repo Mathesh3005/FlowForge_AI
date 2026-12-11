@@ -182,6 +182,15 @@ function defaultBackend({ method, path, params }: MockRequest): MockResponse {
       ),
     };
   }
+  if (method === "GET" && path === `${instancePath}/status-counts`) {
+    return {
+      status: 200,
+      data: executionStatuses.map((status) => ({
+        status,
+        count: status === "FAILED" ? 21 : status === "WAITING_FOR_APPROVAL" ? 3 : 0,
+      })),
+    };
+  }
   if (method === "GET" && path === `${instancePath}/${executionId}`) {
     return { status: 200, data: currentDetail };
   }
@@ -340,15 +349,19 @@ describe("execution monitoring", () => {
       ),
     ).toBe(true);
     expect(
-      executionStatuses.every((status) =>
-        requests.some(
-          ({ path, params }) =>
-            path === `/tenants/${tenantId}/workflow-instances` &&
-            params.get("status") === status &&
-            params.get("size") === "1",
-        ),
+      requests.filter(
+        ({ path }) =>
+          path === `/tenants/${tenantId}/workflow-instances/status-counts`,
       ),
-    ).toBe(true);
+    ).toHaveLength(1);
+    expect(
+      requests.some(
+        ({ path, params }) =>
+          path === `/tenants/${tenantId}/workflow-instances` &&
+          params.has("status") &&
+          params.get("size") === "1",
+      ),
+    ).toBe(false);
   });
 
   it("applies supported status and workflow ID filters and paginates", async () => {

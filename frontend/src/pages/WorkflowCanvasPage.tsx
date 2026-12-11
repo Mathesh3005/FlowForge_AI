@@ -1,6 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useAuth } from "../app/auth-context";
+import { useSessionMutation } from "../app/session-mutation";
 import { WorkflowGraphEditor } from "../components/workflows/WorkflowGraphEditor";
 import { ErrorState, LoadingState } from "../components/ui";
 import {
@@ -81,7 +82,7 @@ export function WorkflowCanvasPage() {
     });
   };
 
-  const saveMutation = useMutation({
+  const saveMutation = useSessionMutation({
     mutationFn: (definition: WorkflowDefinitionUpdateRequest) => {
       if (!tenantId || !workflowId || !versionId) {
         throw new Error("The workflow version could not be identified.");
@@ -104,7 +105,7 @@ export function WorkflowCanvasPage() {
     },
   });
 
-  const publishMutation = useMutation({
+  const publishMutation = useSessionMutation({
     mutationFn: () => {
       if (!tenantId || !workflowId || !versionId) {
         throw new Error("The workflow version could not be identified.");

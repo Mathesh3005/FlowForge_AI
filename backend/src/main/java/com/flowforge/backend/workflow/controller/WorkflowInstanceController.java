@@ -4,6 +4,7 @@ import com.flowforge.backend.common.dto.PageResponse;
 import com.flowforge.backend.identity.service.IdentityPrincipal;
 import com.flowforge.backend.workflow.dto.StartWorkflowRequest;
 import com.flowforge.backend.workflow.dto.WorkflowInstanceDetailResponse;
+import com.flowforge.backend.workflow.dto.WorkflowInstanceStatusCountResponse;
 import com.flowforge.backend.workflow.dto.WorkflowInstanceSummaryResponse;
 import com.flowforge.backend.workflow.entity.WorkflowInstanceStatus;
 import com.flowforge.backend.workflow.service.WorkflowInstanceService;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -55,6 +57,14 @@ public class WorkflowInstanceController {
             @RequestParam(defaultValue = "20") int size,
             @AuthenticationPrincipal IdentityPrincipal principal) {
         return instanceService.list(principal.getUserId(), tenantId, status, workflowId, page, size);
+    }
+
+    @GetMapping("/status-counts")
+    @PreAuthorize("@tenantAuthorization.hasPermission(#p0, authentication, 'WORKFLOW_RUN_READ')")
+    public List<WorkflowInstanceStatusCountResponse> statusCounts(
+            @PathVariable UUID tenantId,
+            @AuthenticationPrincipal IdentityPrincipal principal) {
+        return instanceService.statusCounts(principal.getUserId(), tenantId);
     }
 
     @GetMapping("/{instanceId}")

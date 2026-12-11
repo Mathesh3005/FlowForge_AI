@@ -1,11 +1,11 @@
 import { apiClient } from "./api-client";
 import {
-  executionStatuses,
   type ExecutionStatus,
-  type ExecutionStatusCount,
   type WorkflowInstanceSummary,
 } from "./dashboard-api";
 import type { PageResponse } from "./workflow-api";
+
+export { getExecutionStatusCounts } from "./dashboard-api";
 
 export interface ExecutionListParams {
   page: number;
@@ -149,19 +149,4 @@ export async function cancelWorkflowInstance(
     `${tenantPath(tenantId)}/${encodeURIComponent(instanceId)}/cancel`,
   );
   return response.data;
-}
-
-export async function getExecutionStatusCounts(
-  tenantId: string,
-): Promise<ExecutionStatusCount[]> {
-  return Promise.all(
-    executionStatuses.map(async (status) => {
-      const page = await listWorkflowInstances(tenantId, {
-        page: 0,
-        size: 1,
-        status,
-      });
-      return { status, count: page.totalElements };
-    }),
-  );
 }

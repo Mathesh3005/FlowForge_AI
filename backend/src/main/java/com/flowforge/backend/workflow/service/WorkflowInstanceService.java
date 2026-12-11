@@ -9,6 +9,7 @@ import com.flowforge.backend.membership.entity.TenantMembership;
 import com.flowforge.backend.rbac.service.RbacService;
 import com.flowforge.backend.workflow.dto.StartWorkflowRequest;
 import com.flowforge.backend.workflow.dto.WorkflowInstanceDetailResponse;
+import com.flowforge.backend.workflow.dto.WorkflowInstanceStatusCountResponse;
 import com.flowforge.backend.workflow.dto.WorkflowInstanceSummaryResponse;
 import com.flowforge.backend.workflow.entity.ApprovalTaskStatus;
 import com.flowforge.backend.workflow.entity.StepAttemptStatus;
@@ -27,6 +28,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.EnumMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -143,6 +147,17 @@ public class WorkflowInstanceService {
         return PageResponse.from(instanceRepository.search(tenantId, status, workflowId, null,
                         PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt")))
                 .map(WorkflowInstanceService::toSummary));
+    }
+
+    @Transactional(readOnly = true)
+    public List<WorkflowInstanceStatusCountResponse> statusCounts(UUID userId, UUID tenantId) {
+        requirePermission(userId, tenantId, "WORKFLOW_RUN_READ");
+        Map<WorkflowInstanceStatus, Long> counts = new EnumMap<>(WorkflowInstanceStatus.class);
+        instanceRepository.countStatusesByTenantId(tenantId)
+                .forEach(row -> counts.put(row.getStatus(), row.getCount()));
+        return Arrays.stream(WorkflowInstanceStatus.values())
+                .map(status -> new WorkflowInstanceStatusCountResponse(status, counts.getOrDefault(status, 0L)))
+                .toList();
     }
 
     private WorkflowInstance findExisting(UUID tenantId, UUID membershipId, String key) {

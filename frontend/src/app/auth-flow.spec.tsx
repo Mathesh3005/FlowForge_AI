@@ -151,7 +151,7 @@ function renderAuthApp(initialEntry: string) {
     },
   });
 
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <MemoryRouter initialEntries={[initialEntry]}>
@@ -171,6 +171,7 @@ function renderAuthApp(initialEntry: string) {
       </AuthProvider>
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
 
 function unauthorizedResponse() {
@@ -297,14 +298,20 @@ describe("session authentication", () => {
     });
 
     const user = userEvent.setup();
-    renderAuthApp("/settings");
+    const { queryClient } = renderAuthApp("/settings");
     expect(
       await screen.findByRole("heading", { name: "Settings workspace" }),
     ).toBeVisible();
+    queryClient.setQueryData(["executions", "private-tenant", "detail"], {
+      workflow: "private data",
+    });
 
     await user.click(screen.getByRole("button", { name: "Recheck session" }));
     expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeVisible();
     expect(sessionChecks).toBe(2);
+    expect(
+      queryClient.getQueryData(["executions", "private-tenant", "detail"]),
+    ).toBeUndefined();
   });
 
   it("logs out with CSRF protection and clears the authenticated route state", async () => {
@@ -322,8 +329,16 @@ describe("session authentication", () => {
     });
 
     const user = userEvent.setup();
-    renderAuthApp("/");
+    const { queryClient } = renderAuthApp("/");
     await screen.findByRole("heading", { name: "Dashboard workspace" });
+    queryClient.setQueryData(["workflows", "private-tenant"], {
+      workflow: "private data",
+    });
+    const privateMutation = queryClient.getMutationCache().build(queryClient, {
+      mutationKey: ["workflows", "private-tenant", "create"],
+      mutationFn: async (variables: { tenantId: string }) => variables.tenantId,
+    });
+    await privateMutation.execute({ tenantId: "private-tenant" });
     await user.click(screen.getByRole("button", { name: /Example User/ }));
     await user.click(await screen.findByRole("menuitem", { name: "Sign out" }));
 
@@ -335,6 +350,8 @@ describe("session authentication", () => {
     expect(logoutRequest?.headers.get(csrfResponse.headerName)).toBe(
       csrfResponse.token,
     );
+    expect(queryClient.getQueryData(["workflows", "private-tenant"])).toBeUndefined();
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
   });
 
   it("rejects a CSRF failure without retrying and refreshes the token on the next attempt", async () => {

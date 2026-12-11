@@ -110,6 +110,7 @@ All runtime routes require an authenticated session, an active tenant membership
 |---|---|---|
 | `POST /api/v1/tenants/{tenantId}/workflow-instances` | `WORKFLOW_EXECUTE` | Requires `Idempotency-Key` (1–160 nonblank characters) and `{workflowId, inputData}`. Starts the current published version and pins its ID; returns 201 for a new instance and 200 for an identical replay. Reusing the key with a different workflow or input returns 409. Input is validated against the supported object-schema subset. |
 | `GET /api/v1/tenants/{tenantId}/workflow-instances?status=&workflowId=&page=0&size=20` | `WORKFLOW_RUN_READ` | Tenant-scoped paginated instance summaries; page is non-negative and size is 1–100. |
+| `GET /api/v1/tenants/{tenantId}/workflow-instances/status-counts` | `WORKFLOW_RUN_READ` | Returns counts for every workflow-instance status in the selected tenant, including zero-count statuses, using one grouped query. |
 | `GET /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}` | `WORKFLOW_RUN_READ` | Returns instance state plus input, current context, and output data. |
 | `POST /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/cancel` | `WORKFLOW_RUN_CANCEL` | Cancels an active instance and pending approvals; returns the updated instance. Repeated or terminal cancellation returns 409. |
 | `GET /api/v1/tenants/{tenantId}/approval-tasks?page=0&size=20` | `APPROVAL_TASK_READ` | Paginated pending inbox for tasks directly assigned to the caller's active membership or assigned to one of their tenant roles; size is 1–100. |

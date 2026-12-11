@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useAuth } from "../app/auth-context";
+import { useSessionMutation } from "../app/session-mutation";
 import {
   Badge,
   Button,
@@ -222,7 +223,7 @@ export function ApprovalDetailsPage() {
     retry: false,
   });
 
-  const decisionMutation = useMutation({
+  const decisionMutation = useSessionMutation({
     mutationFn: ({
       targetTenantId,
       targetTaskId,

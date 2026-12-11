@@ -1,5 +1,6 @@
 import { X } from "lucide-react";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
+import { useAuth } from "../app/auth-context";
 import { navigationItems } from "./navigation";
 
 interface SidebarProps {
@@ -8,10 +9,19 @@ interface SidebarProps {
   onClose: () => void;
 }
 
-function NavigationLinks({ onNavigate }: Pick<SidebarProps, "onNavigate">) {
+function NavigationLinks({
+  onNavigate,
+  tenantSearch,
+  permissions,
+}: Pick<SidebarProps, "onNavigate"> & {
+  tenantSearch: string;
+  permissions: string[];
+}) {
   return (
     <nav aria-label="Main navigation" className="space-y-1 px-3">
-      {navigationItems.map(({ label, to, icon: Icon }) => (
+      {navigationItems
+        .filter(({ permission }) => !permission || permissions.includes(permission))
+        .map(({ label, to, icon: Icon }) => (
         <NavLink
           className={({ isActive }) =>
             `flex min-h-10 items-center gap-3 rounded-control px-3 text-sm font-medium transition-colors ${
@@ -23,17 +33,30 @@ function NavigationLinks({ onNavigate }: Pick<SidebarProps, "onNavigate">) {
           end={to === "/"}
           key={to}
           onClick={onNavigate}
-          to={to}
+          to={`${to}${tenantSearch}`}
         >
           <Icon aria-hidden="true" size={18} strokeWidth={1.8} />
           <span>{label}</span>
         </NavLink>
-      ))}
+        ))}
     </nav>
   );
 }
 
 export function Sidebar({ mobileOpen, onNavigate, onClose }: SidebarProps) {
+  const { currentUser } = useAuth();
+  const location = useLocation();
+  const activeMemberships = (currentUser?.memberships ?? []).filter(
+    (membership) => membership.status === "ACTIVE",
+  );
+  const requestedTenantId = new URLSearchParams(location.search).get("tenantId");
+  const selectedMembership = requestedTenantId
+    ? activeMemberships.find((membership) => membership.tenantId === requestedTenantId)
+    : activeMemberships[0];
+  const tenantId = selectedMembership?.tenantId ?? requestedTenantId;
+  const tenantSearch = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : "";
+  const permissions = selectedMembership?.permissions ?? [];
+
   return (
     <>
       {mobileOpen && (
@@ -54,7 +77,7 @@ export function Sidebar({ mobileOpen, onNavigate, onClose }: SidebarProps) {
             aria-label="FlowForge AI home"
             className="flex items-center gap-2.5"
             onClick={onNavigate}
-            to="/"
+            to={`/${tenantSearch}`}
           >
             <span className="grid size-8 place-items-center rounded-lg bg-brand-600 text-sm font-bold text-white">
               F
@@ -76,7 +99,11 @@ export function Sidebar({ mobileOpen, onNavigate, onClose }: SidebarProps) {
           <p className="mb-2 px-6 text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-400">
             Workspace
           </p>
-          <NavigationLinks onNavigate={onNavigate} />
+          <NavigationLinks
+            onNavigate={onNavigate}
+            permissions={permissions}
+            tenantSearch={tenantSearch}
+          />
         </div>
         <div className="border-t border-slate-200 px-5 py-4">
           <p className="text-xs font-medium text-slate-500">Workflow automation</p>

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
   Link,
@@ -7,6 +7,7 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import { useAuth } from "../app/auth-context";
+import { useSessionMutation } from "../app/session-mutation";
 import { WorkflowDefinitionEditorDialog } from "../components/workflows/WorkflowDefinitionEditorDialog";
 import { WorkflowAiGenerationDialog } from "../components/workflows/WorkflowAiGenerationDialog";
 import { WorkflowAiAssistant } from "../components/workflows/WorkflowAiAssistant";
@@ -232,7 +233,7 @@ export function WorkflowDetailsPage() {
     });
   };
 
-  const updateMetadataMutation = useMutation({
+  const updateMetadataMutation = useSessionMutation({
     mutationFn: ({
       targetTenantId,
       targetWorkflowId,
@@ -251,7 +252,7 @@ export function WorkflowDetailsPage() {
     },
   });
 
-  const createVersionMutation = useMutation({
+  const createVersionMutation = useSessionMutation({
     mutationFn: ({
       targetTenantId,
       targetWorkflowId,
@@ -276,7 +277,7 @@ export function WorkflowDetailsPage() {
     },
   });
 
-  const generateDraftMutation = useMutation({
+  const generateDraftMutation = useSessionMutation({
     mutationFn: ({
       targetTenantId,
       targetWorkflowId,
@@ -299,7 +300,7 @@ export function WorkflowDetailsPage() {
     },
   });
 
-  const updateDefinitionMutation = useMutation({
+  const updateDefinitionMutation = useSessionMutation({
     mutationFn: ({
       targetTenantId,
       targetWorkflowId,
@@ -335,7 +336,7 @@ export function WorkflowDetailsPage() {
     },
   });
 
-  const publishMutation = useMutation({
+  const publishMutation = useSessionMutation({
     mutationFn: ({
       targetTenantId,
       targetWorkflowId,
@@ -361,7 +362,7 @@ export function WorkflowDetailsPage() {
     },
   });
 
-  const retireMutation = useMutation({
+  const retireMutation = useSessionMutation({
     mutationFn: ({
       targetTenantId,
       targetWorkflowId,
@@ -387,7 +388,7 @@ export function WorkflowDetailsPage() {
     },
   });
 
-  const activateMutation = useMutation({
+  const activateMutation = useSessionMutation({
     mutationFn: ({
       targetTenantId,
       targetWorkflowId,

@@ -6,8 +6,8 @@ import {
   Plus,
   Workflow,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { useMemo } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../app/auth-context";
 import {
   Badge,
@@ -29,6 +29,7 @@ import { getApiErrorResponse } from "../lib/api-errors";
 
 const dashboardPermissions = {
   workflows: "WORKFLOW_READ",
+  createWorkflows: "WORKFLOW_CREATE",
   executions: "WORKFLOW_RUN_READ",
   approvals: "APPROVAL_TASK_READ",
 } as const;
@@ -77,20 +78,22 @@ function formatDate(value: string) {
 function createActivityEntries(
   workflows: WorkflowSummary[],
   executions: WorkflowInstanceSummary[],
+  tenantId?: string,
 ): ActivityEntry[] {
+  const tenantSearch = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : "";
   const workflowEntries = workflows.map((workflow) => ({
     id: `workflow-${workflow.id}`,
     title: workflow.name,
     status: workflow.status,
     occurredAt: workflow.updatedAt,
-    to: "/workflows",
+    to: `/workflows${tenantSearch}`,
   }));
   const executionEntries = executions.map((execution) => ({
     id: `execution-${execution.id}`,
     title: `Workflow run ${execution.id.slice(0, 8)}`,
     status: execution.status,
     occurredAt: execution.createdAt,
-    to: "/executions",
+    to: `/executions${tenantSearch}`,
   }));
 
   return [...workflowEntries, ...executionEntries].sort(
@@ -301,13 +304,17 @@ export function DashboardPage() {
   const activeMemberships = (currentUser?.memberships ?? []).filter(
     (membership) => membership.status === "ACTIVE",
   );
-  const [selectedTenantId, setSelectedTenantId] = useState<string | null>(null);
-  const selectedMembership =
-    activeMemberships.find(
-      (membership) => membership.tenantId === selectedTenantId,
-    ) ?? activeMemberships[0];
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTenantId = searchParams.get("tenantId");
+  const selectedMembership = requestedTenantId
+    ? activeMemberships.find(
+        (membership) => membership.tenantId === requestedTenantId,
+      )
+    : activeMemberships[0];
+  const tenantSelectionInvalid = Boolean(requestedTenantId && !selectedMembership);
   const tenantId = selectedMembership?.tenantId;
   const permissions = selectedMembership?.permissions ?? [];
+  const canCreateWorkflows = permissions.includes(dashboardPermissions.createWorkflows);
   const canReadWorkflows = permissions.includes(dashboardPermissions.workflows);
   const canReadExecutions = permissions.includes(dashboardPermissions.executions);
   const canReadApprovals = permissions.includes(dashboardPermissions.approvals);
@@ -345,8 +352,9 @@ export function DashboardPage() {
       createActivityEntries(
         workflowsQuery.data?.recent ?? [],
         executionsQuery.data?.recent ?? [],
+        tenantId,
       ),
-    [workflowsQuery.data?.recent, executionsQuery.data?.recent],
+    [workflowsQuery.data?.recent, executionsQuery.data?.recent, tenantId],
   );
 
   if (activeMemberships.length === 0) {
@@ -354,6 +362,15 @@ export function DashboardPage() {
       <EmptyState
         description="Your account does not currently have an active workspace membership."
         title="No active workspace"
+      />
+    );
+  }
+
+  if (tenantSelectionInvalid) {
+    return (
+      <EmptyState
+        description="This workspace is not available to your account. Choose an active workspace to continue."
+        title="Workspace unavailable"
       />
     );
   }
@@ -383,7 +400,11 @@ export function DashboardPage() {
           <div className="w-full sm:max-w-xs">
             <Select
               label="Workspace"
-              onChange={(event) => setSelectedTenantId(event.target.value)}
+              onChange={(event) => {
+                const nextSearchParams = new URLSearchParams(searchParams);
+                nextSearchParams.set("tenantId", event.target.value);
+                setSearchParams(nextSearchParams, { replace: true });
+              }}
               options={activeMemberships.map((membership) => ({
                 label: membership.tenantName,
                 value: membership.tenantId,
@@ -568,34 +589,34 @@ export function DashboardPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-3">
-          <Link
+          {canCreateWorkflows && <Link
             className="inline-flex min-h-10 items-center justify-center gap-2 rounded-control bg-brand-600 px-4 text-sm font-medium text-white shadow-sm transition-colors hover:bg-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
-            to="/workflows"
+            to={`/workflows?tenantId=${encodeURIComponent(tenantId ?? "")}`}
           >
             <Plus aria-hidden="true" size={16} />
             Create workflow
-          </Link>
-          <Link
+          </Link>}
+          {canReadWorkflows && <Link
             className="inline-flex min-h-10 items-center justify-center gap-2 rounded-control border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
-            to="/workflows"
+            to={`/workflows?tenantId=${encodeURIComponent(tenantId ?? "")}`}
           >
             <Workflow aria-hidden="true" size={16} />
             View workflows
-          </Link>
-          <Link
+          </Link>}
+          {canReadExecutions && <Link
             className="inline-flex min-h-10 items-center justify-center gap-2 rounded-control border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
-            to="/executions"
+            to={`/executions?tenantId=${encodeURIComponent(tenantId ?? "")}`}
           >
             <Activity aria-hidden="true" size={16} />
             View executions
-          </Link>
-          <Link
+          </Link>}
+          {canReadApprovals && <Link
             className="inline-flex min-h-10 items-center justify-center gap-2 rounded-control border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2"
-            to="/approvals"
+            to={`/approvals?tenantId=${encodeURIComponent(tenantId ?? "")}`}
           >
             <BadgeCheck aria-hidden="true" size={16} />
             Open approvals
-          </Link>
+          </Link>}
         </div>
       </section>
     </section>

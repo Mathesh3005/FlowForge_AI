@@ -10,6 +10,7 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -32,4 +33,8 @@ public interface WorkflowInstanceRepository extends JpaRepository<WorkflowInstan
                                   @Param("status") WorkflowInstanceStatus status,
                                   @Param("workflowId") UUID workflowId,
                                   @Param("requesterId") UUID requesterId, Pageable pageable);
+
+    @Query("select i.status as status, count(i) as count from WorkflowInstance i " +
+            "where i.tenantId = :tenantId group by i.status")
+    List<WorkflowInstanceStatusCountProjection> countStatusesByTenantId(@Param("tenantId") UUID tenantId);
 }

@@ -4,6 +4,7 @@ import type { PropsWithChildren } from "react";
 import { apiClient } from "../lib/api-client";
 import { getCurrentUser, isUnauthorized } from "../lib/auth-api";
 import { AuthContext, authQueryKey } from "./auth-context";
+import { clearSessionCache } from "./session-cache";
 
 export function AuthProvider({ children }: PropsWithChildren) {
   const queryClient = useQueryClient();
@@ -19,7 +20,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       (response) => response,
       (error: unknown) => {
         if (isUnauthorized(error)) {
-          queryClient.setQueryData(authQueryKey, null);
+          clearSessionCache(queryClient);
         }
         return Promise.reject(error);
       },

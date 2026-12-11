@@ -107,22 +107,22 @@ export async function getDashboardExecutions(
     apiClient.get<PageResponse<WorkflowInstanceSummary>>(path, {
       params: { page: 0, size: 5 },
     }),
-    Promise.all(
-      executionStatuses.map(async (status) => {
-        const response = await apiClient.get<
-          PageResponse<WorkflowInstanceSummary>
-        >(path, {
-          params: { page: 0, size: 1, status },
-        });
-        return { status, count: response.data.totalElements };
-      }),
-    ),
+    getExecutionStatusCounts(tenantId),
   ]);
 
   return {
     recent: recentInstances.data.content,
     statusCounts,
   };
+}
+
+export async function getExecutionStatusCounts(
+  tenantId: string,
+): Promise<ExecutionStatusCount[]> {
+  const response = await apiClient.get<ExecutionStatusCount[]>(
+    tenantPath(tenantId, "workflow-instances/status-counts"),
+  );
+  return response.data;
 }
 
 export async function getPendingApprovalCount(
