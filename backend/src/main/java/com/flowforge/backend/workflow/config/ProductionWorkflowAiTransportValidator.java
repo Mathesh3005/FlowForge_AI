@@ -10,7 +10,11 @@ import java.net.URI;
 public class ProductionWorkflowAiTransportValidator {
 
     public ProductionWorkflowAiTransportValidator(Environment environment, WorkflowAiProperties properties) {
+        boolean production = environment.acceptsProfiles(Profiles.of("prod", "production"));
         String baseUrl = properties.getBaseUrl();
+        if (production && !properties.isConfigured()) {
+            throw new IllegalStateException("Production requires a configured AI service URL and shared secret.");
+        }
         if (baseUrl.isBlank()) {
             return;
         }
@@ -25,7 +29,6 @@ public class ProductionWorkflowAiTransportValidator {
                 && uri.getQuery() == null && uri.getFragment() == null
                 && (uri.getPort() == -1 || uri.getPort() >= 1 && uri.getPort() <= 65535);
         boolean secureTransport = "https".equalsIgnoreCase(uri.getScheme());
-        boolean production = environment.acceptsProfiles(Profiles.of("prod", "production"));
         boolean localHttp = "http".equalsIgnoreCase(uri.getScheme())
                 && !production
                 && environment.acceptsProfiles(Profiles.of("local", "dev", "development", "test"));

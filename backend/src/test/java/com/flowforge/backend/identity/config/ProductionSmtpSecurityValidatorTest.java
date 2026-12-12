@@ -16,7 +16,8 @@ class ProductionSmtpSecurityValidatorTest {
                 .withProperty("spring.mail.properties.mail.smtp.starttls.required", "false");
         environment.setActiveProfiles("prod");
 
-        assertThrows(IllegalStateException.class, () -> new ProductionSmtpSecurityValidator(environment));
+        assertThrows(IllegalStateException.class,
+                () -> new ProductionSmtpSecurityValidator(environment, new IdentityProperties(false)));
     }
 
     @Test
@@ -27,7 +28,7 @@ class ProductionSmtpSecurityValidatorTest {
                 .withProperty("spring.mail.properties.mail.smtp.starttls.required", "true");
         environment.setActiveProfiles("production");
 
-        assertDoesNotThrow(() -> new ProductionSmtpSecurityValidator(environment));
+        assertDoesNotThrow(() -> new ProductionSmtpSecurityValidator(environment, new IdentityProperties(false)));
     }
 
     @Test
@@ -37,7 +38,7 @@ class ProductionSmtpSecurityValidatorTest {
                 .withProperty("spring.mail.properties.mail.smtps.ssl.enable", "true");
         environment.setActiveProfiles("prod");
 
-        assertDoesNotThrow(() -> new ProductionSmtpSecurityValidator(environment));
+        assertDoesNotThrow(() -> new ProductionSmtpSecurityValidator(environment, new IdentityProperties(false)));
     }
 
     @Test
@@ -45,6 +46,34 @@ class ProductionSmtpSecurityValidatorTest {
         MockEnvironment environment = new MockEnvironment().withProperty("spring.mail.protocol", "smtp");
         environment.setActiveProfiles("local");
 
-        assertDoesNotThrow(() -> new ProductionSmtpSecurityValidator(environment));
+        assertDoesNotThrow(() -> new ProductionSmtpSecurityValidator(environment, new IdentityProperties(false)));
+    }
+
+    @Test
+    void enabledRegistrationRequiresAuthenticatedSmtpCredentials() {
+        MockEnvironment environment = new MockEnvironment()
+                .withProperty("spring.mail.protocol", "smtp")
+                .withProperty("spring.mail.host", "smtp.example.invalid")
+                .withProperty("spring.mail.properties.mail.smtp.starttls.enable", "true")
+                .withProperty("spring.mail.properties.mail.smtp.starttls.required", "true");
+        environment.setActiveProfiles("prod");
+
+        assertThrows(IllegalStateException.class,
+                () -> new ProductionSmtpSecurityValidator(environment, new IdentityProperties(true)));
+    }
+
+    @Test
+    void enabledRegistrationAcceptsAuthenticatedTlsSmtp() {
+        MockEnvironment environment = new MockEnvironment()
+                .withProperty("spring.mail.protocol", "smtp")
+                .withProperty("spring.mail.host", "smtp.example.invalid")
+                .withProperty("spring.mail.username", "test-user")
+                .withProperty("spring.mail.password", "test-password-not-a-credential")
+                .withProperty("spring.mail.properties.mail.smtp.auth", "true")
+                .withProperty("spring.mail.properties.mail.smtp.starttls.enable", "true")
+                .withProperty("spring.mail.properties.mail.smtp.starttls.required", "true");
+        environment.setActiveProfiles("prod");
+
+        assertDoesNotThrow(() -> new ProductionSmtpSecurityValidator(environment, new IdentityProperties(true)));
     }
 }

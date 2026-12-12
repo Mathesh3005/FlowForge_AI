@@ -67,6 +67,19 @@ class ProductionWorkflowAiTransportValidatorTest {
     }
 
     @Test
+    void productionRequiresAnHttpsServiceAndAConfiguredSharedSecret() {
+        MockEnvironment environment = new MockEnvironment();
+        environment.setActiveProfiles("prod");
+
+        assertThrows(IllegalStateException.class,
+                () -> new ProductionWorkflowAiTransportValidator(environment, new WorkflowAiProperties()));
+        WorkflowAiProperties missingSecretProperties = new WorkflowAiProperties();
+        missingSecretProperties.setBaseUrl("https://ai-service.internal");
+        assertThrows(IllegalStateException.class,
+                () -> new ProductionWorkflowAiTransportValidator(environment, missingSecretProperties));
+    }
+
+    @Test
     void rejectsCredentialsAndQueryParametersInProductionUrl() {
         WorkflowAiProperties properties = properties("https://user:password@ai-service.internal?token=secret");
         MockEnvironment environment = new MockEnvironment();
@@ -79,6 +92,7 @@ class ProductionWorkflowAiTransportValidatorTest {
     private static WorkflowAiProperties properties(String baseUrl) {
         WorkflowAiProperties properties = new WorkflowAiProperties();
         properties.setBaseUrl(baseUrl);
+        properties.setSharedSecret("unit-test-ai-service-secret-with-32-bytes");
         return properties;
     }
 }

@@ -21,6 +21,22 @@ def test_readiness_succeeds_when_configuration_and_provider_are_available(
     assert response.json() == {"status": "ok"}
 
 
+def test_development_mock_provider_is_ready_without_external_provider_credentials() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_env="development",
+        ai_provider="mock",
+        ai_service_shared_secret=SERVICE_SECRET,
+    )
+    application = create_app(settings=settings)
+
+    with TestClient(application) as client:
+        response = client.get("/health/ready")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+
+
 def test_readiness_requires_every_structured_workflow_capability(settings: Settings) -> None:
     class TextOnlyProvider:
         async def generate_text(

@@ -27,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
         "flowforge.identity.registration-enabled=true",
         "flowforge.security.login-throttle.pair-failure-threshold=2",
         "flowforge.security.login-throttle.address-request-threshold=100",
-        "server.servlet.session.timeout=PT1S"
+        "server.servlet.session.timeout=PT1M",
+        "server.tomcat.background-processor-delay=100ms"
 })
 class IdentitySessionExpiryIntegrationTest extends PostgresIntegrationTest {
 
@@ -72,7 +73,7 @@ class IdentitySessionExpiryIntegrationTest extends PostgresIntegrationTest {
         HttpRequest currentUserRequest = HttpRequest.newBuilder(baseUri.resolve("/api/v1/auth/me")).GET().build();
         assertEquals(200, client.send(currentUserRequest, HttpResponse.BodyHandlers.ofString()).statusCode());
 
-        Thread.sleep(1_200);
+        Thread.sleep(61_500);
 
         assertEquals(401, client.send(currentUserRequest, HttpResponse.BodyHandlers.ofString()).statusCode());
     }

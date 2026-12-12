@@ -19,6 +19,32 @@ def test_valid_configuration_is_ready() -> None:
     assert settings.gemini_api_key.get_secret_value() == "gemini-test-not-a-real-key"
 
 
+def test_development_mock_provider_is_ready_without_external_provider_credentials() -> None:
+    settings = Settings(
+        _env_file=None,
+        app_env="development",
+        ai_provider="mock",
+        ai_service_shared_secret=SERVICE_SECRET,
+    )
+
+    assert settings.readiness_errors() == ()
+    assert settings.provider_model == "local-mock"
+
+
+def test_production_requires_real_provider_configuration_and_rejects_mock_provider() -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            app_env="production",
+            host="0.0.0.0",
+            ai_provider="mock",
+            ai_service_shared_secret=SERVICE_SECRET,
+        )
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, app_env="production", host="0.0.0.0")
+
+
 def test_uppercase_environment_names_are_loaded(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_NAME", "Configured from environment")
     monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")

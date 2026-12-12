@@ -179,7 +179,11 @@ def create_app(
     configure_logging(resolved_settings.log_level)
 
     if provider is None:
-        if resolved_settings.ai_provider == "gemini" and resolved_settings.gemini_key_configured:
+        if resolved_settings.ai_provider == "mock" and resolved_settings.app_env == "development":
+            from app.providers.development_mock import DevelopmentMockProvider
+
+            provider = DevelopmentMockProvider()
+        elif resolved_settings.ai_provider == "gemini" and resolved_settings.gemini_key_configured:
             provider = GeminiProvider(resolved_settings)
         elif resolved_settings.ai_provider == "openai" and resolved_settings.openai_key_configured:
             from app.providers.openai_provider import OpenAIProvider
@@ -207,7 +211,7 @@ def create_app(
             cast(StructuredOutputProvider, provider),
             resolved_settings.gemini_model,
         )
-        if resolved_settings.ai_provider == "gemini" and callable(structured_provider)
+        if resolved_settings.ai_provider in {"gemini", "mock"} and callable(structured_provider)
         else None
     )
     application.state.workflow_assistant_service = (
@@ -215,7 +219,7 @@ def create_app(
             cast(StructuredOutputProvider, provider),
             resolved_settings.gemini_model,
         )
-        if resolved_settings.ai_provider == "gemini" and callable(structured_provider)
+        if resolved_settings.ai_provider in {"gemini", "mock"} and callable(structured_provider)
         else None
     )
     application.state.workflow_failure_explanation_service = (
@@ -223,7 +227,7 @@ def create_app(
             cast(StructuredOutputProvider, provider),
             resolved_settings.gemini_model,
         )
-        if resolved_settings.ai_provider == "gemini" and callable(structured_provider)
+        if resolved_settings.ai_provider in {"gemini", "mock"} and callable(structured_provider)
         else None
     )
     application.state.workflow_optimization_service = (
@@ -231,7 +235,7 @@ def create_app(
             cast(StructuredOutputProvider, provider),
             resolved_settings.gemini_model,
         )
-        if resolved_settings.ai_provider == "gemini" and callable(structured_provider)
+        if resolved_settings.ai_provider in {"gemini", "mock"} and callable(structured_provider)
         else None
     )
     application.include_router(health_router)

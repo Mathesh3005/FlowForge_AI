@@ -1,0 +1,171 @@
+services:
+  postgres:
+    image: postgres:18.3-alpine3.22
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-flowforge_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in the local .env file}
+      POSTGRES_DB: ${POSTGRES_DB:-flowforge_ai}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the local .env file}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:?Set DB_MIGRATION_PASSWORD in the local .env file}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./infrastructure/postgres/init/01-create-application-roles.sql:/docker-entrypoint-initdb.d/01-create-application-roles.sql:ro
+    networks:
+      - private
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: development
+      HOST: 0.0.0.0
+      PORT: 8001
+      AI_PROVIDER: ${AI_PROVIDER:-mock}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      AI_SERVICE_SHARED_SECRET: ${AI_SERVICE_SHARED_SECRET:?Set AI_SERVICE_SHARED_SECRET in the local .env file}
+      LOG_LEVEL: INFO
+    networks:
+      - private
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/ready', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command:
+      - --spring.profiles.active=local
+      - --spring.flyway.enabled=true
+      - --spring.main.web-application-type=none
+      - --spring.main.keep-alive=false
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SPRING_MAIN_LAZY_INITIALIZATION: "true"
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-flowforge_ai}?sslmode=disable
+      DB_USERNAME: flowforge_migrator
+      DB_PASSWORD: ${DB_MIGRATION_PASSWORD:?Set DB_MIGRATION_PASSWORD in the local .env file}
+      AI_SERVICE_BASE_URL: http://ai-service:8001
+      AI_SERVICE_SHARED_SECRET: ${AI_SERVICE_SHARED_SECRET:?Set AI_SERVICE_SHARED_SECRET in the local .env file}
+      FLOWFORGE_WORKFLOW_DISPATCHER_ENABLED: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - private
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SPRING_FLYWAY_ENABLED: "false"
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-flowforge_ai}?sslmode=disable
+      DB_USERNAME: flowforge_app
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the local .env file}
+      LOGIN_THROTTLE_HASH_SECRET: ${LOGIN_THROTTLE_HASH_SECRET:?Set LOGIN_THROTTLE_HASH_SECRET in the local .env file}
+      AI_SERVICE_BASE_URL: http://ai-service:8001
+      AI_SERVICE_SHARED_SECRET: ${AI_SERVICE_SHARED_SECRET:?Set AI_SERVICE_SHARED_SECRET in the local .env file}
+      FLOWFORGE_REGISTRATION_ENABLED: "false"
+      FLOWFORGE_EMAIL_VERIFICATION_URL: http://localhost:${FRONTEND_PORT:-8088}/verify-email
+      SESSION_COOKIE_SECURE: "false"
+      FLOWFORGE_AI_DATA_PROCESSING_ENABLED: "false"
+      FLOWFORGE_WORKFLOW_DISPATCHER_ENABLED: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      ai-service:
+        condition: service_healthy
+    networks:
+      - private
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/actuator/health/readiness | grep -q '\"status\":\"UP\"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    mem_limit: 1g
+    cpus: 2.0
+    pids_limit: 256
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8088}:8080"
+    networks:
+      - private
+      - entrypoint
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+
+networks:
+  private:
+    internal: true
+  entrypoint:
+    driver: bridge
+
+volumes:
+  postgres-data:

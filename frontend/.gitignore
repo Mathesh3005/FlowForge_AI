@@ -5,3 +5,5 @@ dist
 !.env.example
 *.tsbuildinfo
 .tsupgrader/runtime-validation/standalone-result.json
+playwright-report
+test-results

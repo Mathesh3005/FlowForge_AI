@@ -336,6 +336,21 @@ class IdentityAuthenticationIntegrationTest extends PostgresIntegrationTest {
                 .andExpect(jsonPath("$.token").isNotEmpty());
     }
 
+    @Test
+    void logoutWithoutCsrfTokenIsRejectedAndKeepsTheSessionAuthenticated() throws Exception {
+        String email = newEmail();
+        User user = new User(email, passwordEncoder.encode(PASSWORD), "CSRF Test User");
+        user.verifyEmail(Instant.now());
+        userRepository.saveAndFlush(user);
+        MockHttpSession session = (MockHttpSession) performLogin(email, PASSWORD, "198.51.100.41")
+                .andExpect(status().isOk()).andReturn().getRequest().getSession(false);
+
+        mockMvc.perform(post("/api/v1/auth/logout").session(session))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/auth/me").session(session))
+                .andExpect(status().isOk());
+    }
+
     private String newEmail() {
         return "identity-" + UUID.randomUUID() + "@example.com";
     }

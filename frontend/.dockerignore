@@ -1,0 +1,13 @@
+.git
+.idea
+.vscode
+.junie
+node_modules
+dist
+.env*
+.tsupgrader
+test-results
+playwright-report
+coverage
+e2e
+*.log

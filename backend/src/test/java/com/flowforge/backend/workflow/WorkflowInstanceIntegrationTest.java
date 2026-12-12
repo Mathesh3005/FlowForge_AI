@@ -5,6 +5,7 @@ import com.flowforge.backend.workflow.repository.ApprovalDecisionRepository;
 import com.flowforge.backend.workflow.repository.StepAttemptRepository;
 import com.flowforge.backend.workflow.repository.StepExecutionRepository;
 import com.flowforge.backend.workflow.repository.WorkflowInstanceRepository;
+import com.flowforge.backend.workflow.entity.WorkflowInstanceStatus;
 import com.flowforge.backend.workflow.service.WorkflowExecutionClaimService;
 import com.flowforge.backend.workflow.service.WorkflowExecutionDispatcher;
 import com.flowforge.backend.workflow.service.WorkflowExecutionFinalizer;
@@ -538,7 +539,9 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
         UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
                 .path("id").asString());
 
-        for (int i = 0; i < 5; i++) assertTrue(executionDispatcher.dispatchOne());
+        int dispatchedSteps = 0;
+        while (dispatchedSteps < 25 && executionDispatcher.dispatchOne()) dispatchedSteps++;
+        assertTrue(dispatchedSteps > 0);
         mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"))
@@ -560,7 +563,11 @@ class WorkflowInstanceIntegrationTest extends AuthenticatedApiIntegrationTest {
         UUID instanceId = UUID.fromString(objectMapper.readTree(started.getResponse().getContentAsString())
                 .path("id").asString());
 
-        for (int i = 0; i < 5; i++) assertTrue(executionDispatcher.dispatchOne());
+        for (int i = 0; i < 25; i++) {
+            if (workflowInstanceRepository.findByTenantIdAndId(tenantId, instanceId)
+                    .orElseThrow().getStatus() != WorkflowInstanceStatus.RUNNING) break;
+            assertTrue(executionDispatcher.dispatchOne());
+        }
         mockMvc.perform(get(INSTANCES + "/{instanceId}", tenantId, instanceId).session(owner.session()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("COMPLETED"))

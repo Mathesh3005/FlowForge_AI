@@ -1,104 +1,152 @@
+import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
-const tenantId = "e67c8f19-97a7-4e15-8be8-0c69167c7948";
-const user = {
-  id: "22cf90d8-2819-4c08-b387-0c1107da93d8",
-  displayName: "E2E Test User",
-  email: "e2e-user@example.invalid",
-  memberships: [
-    {
-      tenantId,
-      tenantName: "E2E Test Workspace",
-      membershipId: "c5f81745-1491-4ad0-9da2-b03d19cafb8b",
-      status: "ACTIVE",
-      roles: ["WORKFLOW_ADMIN"],
-      permissions: ["WORKFLOW_READ", "WORKFLOW_CREATE"],
-    },
-  ],
-};
+const apiOrigin = process.env.E2E_API_ORIGIN;
+const email = process.env.E2E_TEST_EMAIL;
+const password = process.env.E2E_TEST_PASSWORD;
 
-test("restores a protected tenant route after login and redirects after session expiry", async ({ page }) => {
-  let sessionExpired = false;
-  let loginIncludedCsrf = false;
-  const workflowTenantRequests: string[] = [];
+test("logs in, creates and runs a tenant workflow, and approves it against the live backend", async ({ page }) => {
+  test.setTimeout(180_000);
+  if (!apiOrigin || !email || !password) {
+    throw new Error("The live E2E stack must provide the API origin and test-user credentials.");
+  }
 
-  await page.route("**/api/v1/**", async (route) => {
-    const request = route.request();
+  const tenantRequests: string[] = [];
+  page.on("request", (request) => {
     const url = new URL(request.url());
-    const path = url.pathname.replace(/^\/api\/v1/, "");
-    const respond = (status: number, body: unknown, headers: Record<string, string> = {}) =>
-      route.fulfill({
-        status,
-        contentType: "application/json",
-        headers,
-        body: JSON.stringify(body),
-      });
-
-    if (path === "/auth/me" && request.method() === "GET") {
-      const hasSession = request.headers().cookie?.includes("JSESSIONID=playwright-session");
-      if (!hasSession || sessionExpired) {
-        await respond(401, {
-          status: 401,
-          code: "UNAUTHORIZED",
-          detail: "Authentication is required.",
-        });
-        return;
-      }
-      await respond(200, user);
-      return;
-    }
-
-    if (path === "/auth/csrf" && request.method() === "GET") {
-      await respond(200, {
-        headerName: "X-FlowForge-CSRF",
-        token: "playwright-csrf-token",
-      });
-      return;
-    }
-
-    if (path === "/auth/login" && request.method() === "POST") {
-      loginIncludedCsrf =
-        request.headers()["x-flowforge-csrf"] === "playwright-csrf-token";
-      await respond(200, user, {
-        "Set-Cookie": "JSESSIONID=playwright-session; Path=/; HttpOnly; SameSite=Lax",
-      });
-      return;
-    }
-
-    if (path === `/tenants/${tenantId}/workflows` && request.method() === "GET") {
-      workflowTenantRequests.push(path);
-      await respond(200, {
-        content: [],
-        page: 0,
-        size: 20,
-        totalElements: 0,
-        totalPages: 0,
-      });
-      return;
-    }
-
-    await respond(404, {
-      status: 404,
-      code: "NOT_FOUND",
-      detail: "The requested resource was not found.",
-    });
+    if (url.pathname.includes("/api/v1/tenants/")) tenantRequests.push(url.href);
   });
 
-  await page.goto(`/workflows?tenantId=${tenantId}`);
-  await expect(page).toHaveURL(/\/login$/);
-  await page.getByLabel("Email").fill(user.email);
-  await page.getByLabel("Password").fill("test-only-password");
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  const loginResponsePromise = page.waitForResponse((response) =>
+    new URL(response.url()).pathname.endsWith("/api/v1/auth/login"));
   await page.getByRole("button", { name: "Sign in" }).click();
+  expect((await loginResponsePromise).status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No active workspace" })).toBeVisible();
 
-  await expect(page).toHaveURL(new RegExp(`/workflows\\?tenantId=${tenantId}$`));
-  await expect(page.getByText("E2E Test Workspace")).toBeVisible();
-  await expect(page.getByText("No workflows yet")).toBeVisible();
-  expect(loginIncludedCsrf).toBe(true);
-  expect(workflowTenantRequests).toContain(`/tenants/${tenantId}/workflows`);
+  const csrfResponse = await page.request.get(`${apiOrigin}/api/v1/auth/csrf`);
+  expect(csrfResponse.ok()).toBeTruthy();
+  const csrf = (await csrfResponse.json()) as { headerName: string; token: string };
+  const tenantName = `Live E2E ${randomUUID().slice(0, 8)}`;
+  const tenantSlug = `live-e2e-${randomUUID().replaceAll("-", "")}`;
+  const tenantResponse = await page.request.post(`${apiOrigin}/api/v1/tenants`, {
+    headers: { [csrf.headerName]: csrf.token },
+    data: { name: tenantName, slug: tenantSlug },
+  });
+  expect(tenantResponse.status()).toBe(201);
+  const tenant = (await tenantResponse.json()) as { id: string };
+  const tenantId = tenant.id;
 
-  sessionExpired = true;
   await page.reload();
+  await page.goto(`/?tenantId=${tenantId}`);
+  await expect(page.getByText(tenantName)).toBeVisible();
+  await page.goto(`/workflows?tenantId=${tenantId}`);
+  await expect(page.getByRole("heading", { name: "Workflows" })).toBeVisible();
+  await page.getByRole("button", { name: /create workflow/i }).click();
+  const createDialog = page.getByRole("dialog");
+  await createDialog.getByLabel("Workflow name").fill("Live approval workflow");
+  await createDialog.getByLabel(/description/i).fill("Workflow created in a live integration test.");
+  const createWorkflowResponsePromise = page.waitForResponse((response) =>
+    response.request().method() === "POST"
+    && new URL(response.url()).pathname === `/api/v1/tenants/${tenantId}/workflows`);
+  await createDialog.getByRole("button", { name: /create workflow/i }).click();
+  const createWorkflowResponse = await createWorkflowResponsePromise;
+  expect(createWorkflowResponse.status()).toBe(201);
+  const createdWorkflow = (await createWorkflowResponse.json()) as { id: string };
+  const workflowId = createdWorkflow.id;
+  await page.goto(`/workflows/${workflowId}?tenantId=${tenantId}`);
+  const workflowUrl = `${apiOrigin}/api/v1/tenants/${tenantId}/workflows/${workflowId}`;
+  const workflowResponse = await page.request.get(workflowUrl);
+  expect(workflowResponse.ok()).toBeTruthy();
+  const workflow = (await workflowResponse.json()) as {
+    versions: Array<{ id: string; versionNumber: number }>;
+  };
+  const currentVersion = workflow.versions.at(-1);
+  expect(currentVersion).toBeTruthy();
+  const approvalDefinition = {
+    triggerType: "MANUAL",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    definitionMetadata: {},
+    steps: [
+      { stepKey: "start", name: "start", type: "START", configuration: {} },
+      {
+        stepKey: "approval",
+        name: "approval",
+        type: "APPROVAL",
+        configuration: {
+          assigneeStrategy: "ROLE",
+          roleCode: "TENANT_ADMIN",
+          selfApprovalAllowed: true,
+        },
+      },
+      { stepKey: "end", name: "end", type: "END", configuration: {} },
+    ],
+    transitions: [
+      { sourceStepKey: "start", targetStepKey: "approval", priority: 0 },
+      { sourceStepKey: "approval", targetStepKey: "end", priority: 0 },
+    ],
+  };
+  const definitionResponse = await page.request.put(
+    `${workflowUrl}/versions/${currentVersion!.id}/definition`,
+    { headers: { [csrf.headerName]: csrf.token }, data: approvalDefinition },
+  );
+  expect(definitionResponse.ok()).toBeTruthy();
 
-  await expect(page).toHaveURL(/\/login$/);
-  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Publish version" }).click();
+  await page.getByRole("button", { name: "Validate and publish" }).click();
+  await expect(page.getByText("PUBLISHED", { exact: true }).first()).toBeVisible();
+
+  const instanceResponse = await page.request.post(
+    `${apiOrigin}/api/v1/tenants/${tenantId}/workflow-instances`,
+    {
+      headers: {
+        [csrf.headerName]: csrf.token,
+        "Idempotency-Key": `live-e2e-${randomUUID()}`,
+      },
+      data: { workflowId, inputData: { name: "Live approval request" } },
+    },
+  );
+  expect(instanceResponse.status()).toBe(201);
+  const instance = (await instanceResponse.json()) as { id: string };
+  let pendingTask: { id: string; workflowInstanceId: string; status: string } | undefined;
+  await expect.poll(async () => {
+    const response = await page.request.get(
+      `${apiOrigin}/api/v1/tenants/${tenantId}/approval-tasks?page=0&size=20`,
+    );
+    if (!response.ok()) return "unavailable";
+    const body = (await response.json()) as {
+      content: Array<{ id: string; workflowInstanceId: string; status: string }>;
+    };
+    pendingTask = body.content.find((task) => task.workflowInstanceId === instance.id);
+    return pendingTask?.status ?? "waiting";
+  }, { timeout: 30_000 }).toBe("PENDING");
+
+  await page.goto(`/approvals/${pendingTask!.id}?tenantId=${tenantId}`);
+  await expect(page.getByRole("heading", { name: "Approval details" })).toBeVisible();
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm approval" }).click();
+  await expect(page.getByText("Approved", { exact: true }).first()).toBeVisible();
+
+  let finalStatus = "";
+  await expect.poll(async () => {
+    const response = await page.request.get(
+      `${apiOrigin}/api/v1/tenants/${tenantId}/workflow-instances/${instance.id}`,
+    );
+    if (!response.ok()) return "unavailable";
+    const body = (await response.json()) as { status: string };
+    finalStatus = body.status;
+    return finalStatus;
+  }, { timeout: 30_000 }).toBe("COMPLETED");
+
+  expect(tenantRequests.length).toBeGreaterThan(0);
+  expect(tenantRequests.every((url) => new URL(url).pathname.includes(`/tenants/${tenantId}/`))).toBe(true);
 });
