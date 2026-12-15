@@ -12,7 +12,7 @@ services:
       - postgres-data:/var/lib/postgresql
       - ./infrastructure/postgres/init/01-create-application-roles.sql:/docker-entrypoint-initdb.d/01-create-application-roles.sql:ro
     networks:
-      - private
+      - database
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
@@ -38,7 +38,7 @@ services:
       AI_SERVICE_SHARED_SECRET: ${AI_SERVICE_SHARED_SECRET:?Set AI_SERVICE_SHARED_SECRET in the local .env file}
       LOG_LEVEL: INFO
     networks:
-      - private
+      - backend-ai
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -79,8 +79,10 @@ services:
       postgres:
         condition: service_healthy
     networks:
-      - private
+      - database
     restart: "no"
+    healthcheck:
+      disable: true
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
@@ -118,7 +120,9 @@ services:
       ai-service:
         condition: service_healthy
     networks:
-      - private
+      - frontend-api
+      - database
+      - backend-ai
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -147,8 +151,7 @@ services:
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-8088}:8080"
     networks:
-      - private
-      - entrypoint
+      - frontend-api
     restart: unless-stopped
     read_only: true
     tmpfs:
@@ -162,10 +165,12 @@ services:
     pids_limit: 64
 
 networks:
-  private:
-    internal: true
-  entrypoint:
+  frontend-api:
     driver: bridge
+  database:
+    internal: true
+  backend-ai:
+    internal: true
 
 volumes:
   postgres-data:

@@ -16,7 +16,33 @@ python .\scripts\verify_postgres_backup.py .\.local-backups\flowforge-YYYYMMDDTH
 python .\scripts\restore_postgres.py .\.local-backups\flowforge-YYYYMMDDTHHMMSSZ.dump --database flowforge_recovery_drill1
 ```
 
-The backup script chooses a UTC timestamped file under `.local-backups` by default. The folder is Git-ignored. Substitute the actual generated filename. The restore helper creates only a new recovery database, refuses an existing target, and leaves a newly created database in place after an error for inspection. It restores objects as `flowforge_migrator`; its runtime-role grants and default privileges apply only to the recovery database. Keep the recovery database until the comparisons below pass. If the stack was started with a non-default Compose project name, set `FLOWFORGE_COMPOSE_PROJECT` to that same name before running the helper scripts.
+The backup script chooses a UTC timestamped file under `.local-backups` by default. The folder is Git-ignored. Substitute the actual generated filename. The restore helper creates only a new recovery database, owned by the non-login `flowforge_db_owner`, refuses an existing target, and leaves a newly created database in place after an error for inspection. It assigns the `public` schema and restored objects to `flowforge_migrator`, then applies runtime-role grants/default privileges only within the recovery database. It removes all `flowforge_app` privileges from `flyway_schema_history` and limits `audit_logs` to `SELECT` and `INSERT`. Keep the recovery database until the comparisons below pass. If the stack was started with a non-default Compose project name, set `FLOWFORGE_COMPOSE_PROJECT` to that same name before running the helper scripts.
+
+## Verify recovery ownership and grants
+
+After the helper succeeds, confirm the recovery database owner and schema scope with read-only queries. Replace the example database name with the exact recovery target; do not run these checks against or alter an existing recovery database unless it is the target of an approved restore drill.
+
+```sql
+SELECT datname, pg_get_userbyid(datdba) AS owner,
+       has_database_privilege('flowforge_migrator', oid, 'CONNECT') AS migrator_connect,
+       has_database_privilege('flowforge_migrator', oid, 'CREATE') AS migrator_database_create
+FROM pg_database WHERE datname = 'flowforge_recovery_drill1';
+
+SELECT nspname, pg_get_userbyid(nspowner) AS owner,
+       has_schema_privilege('flowforge_migrator', oid, 'CREATE') AS migrator_schema_create
+FROM pg_namespace WHERE nspname = 'public';
+
+SELECT c.relname,
+       has_table_privilege('flowforge_app', c.oid, 'SELECT') AS app_select,
+       has_table_privilege('flowforge_app', c.oid, 'INSERT') AS app_insert,
+       has_table_privilege('flowforge_app', c.oid, 'UPDATE') AS app_update,
+       has_table_privilege('flowforge_app', c.oid, 'DELETE') AS app_delete
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relname IN ('flyway_schema_history', 'audit_logs')
+ORDER BY c.relname;
+```
+
+Expected: recovery database owner `flowforge_db_owner`, migrator `CONNECT=true`, database `CREATE=false`, and `public` schema `CREATE=true`. `flowforge_app` must have no privileges on Flyway history and only `SELECT`/`INSERT` on audit logs; both audit triggers should remain enabled. The Flyway `afterMigrate.sql` callback reapplies the same two table-specific exceptions after later migration runs.
 
 ## Compare the source and restored database (PowerShell)
 

@@ -42,13 +42,25 @@ def main() -> int:
         created = run_in_postgres(
             "sh",
             "-c",
-            'createdb --username "$POSTGRES_USER" --owner=flowforge_migrator --no-password "$1"',
+            'createdb --username "$POSTGRES_USER" --owner=flowforge_db_owner --no-password "$1"',
             "sh",
             arguments.database,
             capture_output=True,
         )
         if created.returncode != 0:
             raise RuntimeError(created.stderr.decode("utf-8", errors="replace").strip())
+
+        schema_owner = run_in_postgres(
+            "sh",
+            "-c",
+            'psql --username "$POSTGRES_USER" --dbname "$1" --no-password --set ON_ERROR_STOP=1 '
+            '--command "ALTER SCHEMA public OWNER TO flowforge_migrator"',
+            "sh",
+            arguments.database,
+            capture_output=True,
+        )
+        if schema_owner.returncode != 0:
+            raise RuntimeError(schema_owner.stderr.decode("utf-8", errors="replace").strip())
 
         with archive.open("rb") as stream:
             restored = run_in_postgres(
@@ -75,7 +87,10 @@ def main() -> int:
             'ALTER DEFAULT PRIVILEGES FOR ROLE flowforge_migrator IN SCHEMA public '
             'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO flowforge_app; '
             'ALTER DEFAULT PRIVILEGES FOR ROLE flowforge_migrator IN SCHEMA public '
-            'GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO flowforge_app"',
+            'GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO flowforge_app; '
+            'REVOKE ALL PRIVILEGES ON TABLE public.flyway_schema_history FROM flowforge_app; '
+            'REVOKE ALL PRIVILEGES ON TABLE public.audit_logs FROM flowforge_app; '
+            'GRANT SELECT, INSERT ON TABLE public.audit_logs TO flowforge_app"',
             "sh",
             arguments.database,
             capture_output=True,

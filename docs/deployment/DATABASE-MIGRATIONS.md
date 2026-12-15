@@ -36,6 +36,42 @@ docker compose exec postgres psql -U flowforge_admin -d flowforge_ai -c "SELECT 
 
 Use the configured local admin username/database if changed. This command is a local check, not a production credential pattern. Avoid `docker compose config` without `--quiet` when secrets have been loaded, because the rendered output can contain substituted secret values.
 
+## PostgreSQL role boundaries
+
+`flowforge_db_owner` is a non-login role that owns the database. `flowforge_migrator` remains a login role and owns the `public` application schema and its objects; it can connect and create or alter objects in that schema, but does not have database-level `CREATE`. `flowforge_app` is the runtime login and must not access `flyway_schema_history`; `audit_logs` is limited to `SELECT` and `INSERT` so the append-only trigger remains the enforcement layer for audit rows.
+
+The `db/migration/afterMigrate.sql` callback reapplies the `flyway_schema_history` and `audit_logs` table-specific grants after each successful Flyway migration. It skips those statements when `flowforge_app` is absent, as in isolated integration-test databases. Default privileges still grant normal application DML on other new tables and sequences; the callback only narrows the two named tables.
+
+Run these read-only checks against the target database after provisioning or a migration job:
+
+```sql
+SELECT datname, pg_get_userbyid(datdba) AS owner,
+       has_database_privilege('flowforge_migrator', oid, 'CONNECT') AS migrator_connect,
+       has_database_privilege('flowforge_migrator', oid, 'CREATE') AS migrator_database_create
+FROM pg_database WHERE datname = current_database();
+
+SELECT nspname, pg_get_userbyid(nspowner) AS owner,
+       has_schema_privilege('flowforge_migrator', oid, 'CREATE') AS migrator_schema_create
+FROM pg_namespace WHERE nspname = 'public';
+
+SELECT c.relname,
+       has_table_privilege('flowforge_app', c.oid, 'SELECT') AS app_select,
+       has_table_privilege('flowforge_app', c.oid, 'INSERT') AS app_insert,
+       has_table_privilege('flowforge_app', c.oid, 'UPDATE') AS app_update,
+       has_table_privilege('flowforge_app', c.oid, 'DELETE') AS app_delete
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public' AND c.relname IN ('flyway_schema_history', 'audit_logs')
+ORDER BY c.relname;
+```
+
+Expected: database owner `flowforge_db_owner`; migrator `CONNECT=true`, database `CREATE=false`, and `public` schema `CREATE=true`; the app has no privileges on Flyway history and only `SELECT`/`INSERT` on audit logs. If a rollback of this policy is approved, restore database ownership and table grants explicitly, and remove the callback so a later migration does not reapply the restrictions:
+
+```sql
+ALTER DATABASE flowforge_ai OWNER TO flowforge_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.flyway_schema_history TO flowforge_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.audit_logs TO flowforge_app;
+```
+
 ## Verification and migration failure
 
 Before a production release, test the exact image and migration set against a disposable, production-version PostgreSQL database with a representative schema/data snapshot that has been appropriately sanitized. Verify repeat startup, Flyway validation, expected schema changes, runtime role access, application compatibility, and backup restoration. The existing migration integration tests are useful but do not constitute production-data or rollback verification.
