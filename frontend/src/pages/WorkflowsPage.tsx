@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowUpRight, Plus, Search, Workflow } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../app/auth-context";
@@ -11,8 +12,6 @@ import {
   ErrorState,
   Input,
   Select,
-  Table,
-  type TableColumn,
 } from "../components/ui";
 import { getWorkflowErrorMessage } from "../lib/workflow-errors";
 import {
@@ -22,7 +21,6 @@ import {
   type SortDirection,
   type WorkflowListParams,
   type WorkflowStatus,
-  type WorkflowSummary,
 } from "../lib/workflow-api";
 
 const workflowPermissions = {
@@ -186,66 +184,6 @@ export function WorkflowsPage() {
     setPage(0);
   }
 
-  const columns: TableColumn<WorkflowSummary>[] = [
-    {
-      key: "name",
-      header: "Workflow",
-      render: (workflow) => (
-        <div className="min-w-48">
-          <Link
-            className="font-medium text-slate-900 hover:text-brand-700"
-            to={tenantId ? detailHref(workflow.id, tenantId) : "/workflows"}
-          >
-            {workflow.name}
-          </Link>
-          <p className="mt-1 max-w-md truncate text-xs text-slate-500">
-            {workflow.description || "No description"}
-          </p>
-        </div>
-      ),
-    },
-    {
-      key: "status",
-      header: "Status",
-      render: (workflow) => (
-        <Badge tone={statusTone(workflow.status)}>{workflow.status}</Badge>
-      ),
-    },
-    {
-      key: "version",
-      header: "Latest version",
-      render: (workflow) => (
-        <span className="tabular-nums text-slate-600">
-          v{workflow.latestVersionNumber}
-        </span>
-      ),
-    },
-    {
-      key: "created",
-      header: "Created",
-      render: (workflow) => (
-        <time
-          className="whitespace-nowrap text-slate-500"
-          dateTime={workflow.createdAt}
-        >
-          {formatDate(workflow.createdAt)}
-        </time>
-      ),
-    },
-    {
-      key: "updated",
-      header: "Last updated",
-      render: (workflow) => (
-        <time
-          className="whitespace-nowrap text-slate-500"
-          dateTime={workflow.updatedAt}
-        >
-          {formatDate(workflow.updatedAt)}
-        </time>
-      ),
-    },
-  ];
-
   if (activeMemberships.length === 0) {
     return (
       <EmptyState
@@ -255,12 +193,22 @@ export function WorkflowsPage() {
     );
   }
 
+  const hasWorkflowFilters = Boolean(appliedSearch || status);
+
   return (
     <section className="space-y-6">
-      <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <p className="text-sm text-slate-500">
-            Browse and manage workflows available to your workspace.
+      <header className="flex flex-col gap-5 rounded-shell border border-border-subtle bg-surface p-5 shadow-card sm:p-6 xl:flex-row xl:items-end xl:justify-between">
+        <div className="max-w-2xl">
+          <div className="flex items-center gap-2 text-sm font-medium text-accent-secondary">
+            <Workflow aria-hidden="true" size={16} />
+            <span>Workflow management</span>
+          </div>
+          <h1 className="mt-2 text-xl font-semibold tracking-tight text-text-primary sm:text-2xl">
+            Design and manage workflows
+          </h1>
+          <p className="mt-2 text-sm leading-6 text-text-secondary">
+            Find automations, review their lifecycle, and keep each workspace
+            moving.
           </p>
         </div>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
@@ -279,17 +227,21 @@ export function WorkflowsPage() {
             </div>
           )}
           {activeMemberships.length === 1 && (
-            <div className="rounded-control border border-slate-200 bg-white px-4 py-2.5">
-              <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+            <div className="rounded-control border border-border-subtle bg-surface-raised px-4 py-2.5">
+              <p className="text-[11px] font-medium uppercase tracking-wide text-text-muted">
                 Workspace
               </p>
-              <p className="mt-0.5 text-sm font-medium text-slate-900">
+              <p className="mt-0.5 text-sm font-medium text-text-primary">
                 {activeMemberships[0].tenantName}
               </p>
             </div>
           )}
           {canCreate && tenantId && (
-            <Button onClick={() => setCreateDialogOpen(true)}>
+            <Button
+              className="min-h-11 whitespace-nowrap shadow-sm"
+              onClick={() => setCreateDialogOpen(true)}
+            >
+              <Plus aria-hidden="true" size={17} />
               Create workflow
             </Button>
           )}
@@ -316,7 +268,7 @@ export function WorkflowsPage() {
       ) : (
         <>
           <form
-            className="grid grid-cols-1 gap-3 rounded-panel border border-slate-200 bg-white p-4 shadow-card sm:grid-cols-2 xl:grid-cols-[minmax(16rem,1fr)_12rem_14rem_auto]"
+            className="grid grid-cols-1 gap-3 rounded-panel border border-border-subtle bg-surface p-4 shadow-card sm:grid-cols-2 xl:grid-cols-[minmax(16rem,1fr)_12rem_14rem_auto]"
             onSubmit={handleSearch}
           >
             <Input
@@ -350,9 +302,10 @@ export function WorkflowsPage() {
             />
             <div className="flex items-end gap-2">
               <Button className="w-full sm:w-auto" type="submit">
+                <Search aria-hidden="true" size={16} />
                 Search
               </Button>
-              {(appliedSearch || status) && (
+              {(searchText || appliedSearch || status) && (
                 <Button
                   className="w-full sm:w-auto"
                   onClick={() => {
@@ -368,14 +321,30 @@ export function WorkflowsPage() {
                 </Button>
               )}
             </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3 text-xs text-text-muted sm:col-span-2 xl:col-span-4">
+              <span>
+                {hasWorkflowFilters
+                  ? "Filtered workflow results"
+                  : "All workflows in this workspace"}
+              </span>
+              <span>Search, filter, and sort are applied to the workspace list.</span>
+            </div>
           </form>
 
           {workflowQuery.isPending ? (
             <div
               aria-label="Loading workflows"
-              className="h-56 animate-pulse rounded-panel border border-slate-200 bg-white"
+              className="grid grid-cols-1 gap-4 xl:grid-cols-2"
               role="status"
-            />
+            >
+              {[0, 1, 2, 3].map((item) => (
+                <div
+                  aria-hidden="true"
+                  className="h-48 animate-pulse rounded-panel border border-border-subtle bg-surface"
+                  key={item}
+                />
+              ))}
+            </div>
           ) : workflowQuery.isError ? (
             <ErrorState
               description={getWorkflowErrorMessage(
@@ -386,33 +355,88 @@ export function WorkflowsPage() {
               title="Workflows unavailable"
             />
           ) : workflowQuery.data?.content.length === 0 ? (
-            <div className="rounded-panel border border-slate-200 bg-white">
+            <div className="rounded-panel border border-border-subtle bg-surface">
               <EmptyState
                 description={
-                  appliedSearch || status
+                  hasWorkflowFilters
                     ? "Try changing the search text or status filter."
                     : "Create a workflow to begin building an automation."
                 }
-                title={
-                  appliedSearch || status
-                    ? "No matching workflows"
-                    : "No workflows yet"
-                }
+                title={hasWorkflowFilters ? "No matching workflows" : "No workflows yet"}
               />
+              {!hasWorkflowFilters && canCreate && (
+                <div className="pb-5 text-center">
+                  <Button
+                    onClick={() => setCreateDialogOpen(true)}
+                    variant="secondary"
+                  >
+                    <Plus aria-hidden="true" size={16} />
+                    Create your first workflow
+                  </Button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
-              <Table
-                columns={columns}
-                rowKey={(workflow) => workflow.id}
-                rows={workflowQuery.data?.content ?? []}
-              />
-              <div className="flex flex-col gap-3 rounded-panel border border-slate-200 bg-white px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
-                <p className="text-slate-500">
+              <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+                {workflowQuery.data?.content.map((workflow) => (
+                  <article
+                    className="group rounded-panel border border-border-subtle bg-surface p-5 shadow-card transition-colors duration-150 hover:border-border-strong sm:p-6"
+                    key={workflow.id}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="grid size-9 place-items-center rounded-control border border-border-subtle bg-surface-raised text-accent-primary">
+                        <Workflow aria-hidden="true" size={17} />
+                      </span>
+                      <Badge tone={statusTone(workflow.status)}>
+                        {workflow.status}
+                      </Badge>
+                    </div>
+                    <div className="mt-4 flex items-start justify-between gap-3">
+                      <Link
+                        className="min-w-0 text-lg font-semibold tracking-tight text-text-primary transition-colors hover:text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                        to={tenantId ? detailHref(workflow.id, tenantId) : "/workflows"}
+                      >
+                        <span className="break-words">{workflow.name}</span>
+                      </Link>
+                      <ArrowUpRight
+                        aria-hidden="true"
+                        className="mt-1 shrink-0 text-text-muted transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+                        size={17}
+                      />
+                    </div>
+                    <p className="mt-2 min-h-10 text-sm leading-5 text-text-secondary">
+                      {workflow.description || "No description provided."}
+                    </p>
+                    <dl className="mt-5 grid grid-cols-2 gap-4 border-t border-border-subtle pt-4">
+                      <div>
+                        <dt className="text-[11px] font-medium uppercase tracking-wide text-text-muted">
+                          Latest version
+                        </dt>
+                        <dd className="mt-1 text-sm font-medium tabular-nums text-text-primary">
+                          v{workflow.latestVersionNumber}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-[11px] font-medium uppercase tracking-wide text-text-muted">
+                          Last updated
+                        </dt>
+                        <dd className="mt-1 text-sm font-medium text-text-primary">
+                          <time dateTime={workflow.updatedAt}>
+                            {formatDate(workflow.updatedAt)}
+                          </time>
+                        </dd>
+                      </div>
+                    </dl>
+                  </article>
+                ))}
+              </div>
+              <div className="flex flex-col gap-3 rounded-panel border border-border-subtle bg-surface px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-text-secondary">
                   {workflowQuery.data?.totalElements ?? 0} workflows
                 </p>
                 <div className="flex items-center justify-between gap-3 sm:justify-end">
-                  <p aria-live="polite" className="text-slate-600">
+                  <p aria-live="polite" className="text-text-secondary">
                     Page{" "}
                     {workflowQuery.data?.totalPages
                       ? page + 1

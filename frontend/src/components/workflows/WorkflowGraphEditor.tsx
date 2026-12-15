@@ -16,6 +16,16 @@ import {
   type XYPosition,
 } from "@xyflow/react";
 import {
+  ArrowLeft,
+  CircleAlert,
+  GitBranch,
+  ListChecks,
+  Play,
+  ShieldCheck,
+  Square,
+  type LucideIcon,
+} from "lucide-react";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -73,6 +83,22 @@ const stepTypeOptions = nodeTypes.map((type) => ({
   label: type,
   value: type,
 }));
+const stepTypeDetails: Record<
+  WorkflowStepType,
+  { description: string; icon: LucideIcon }
+> = {
+  START: { description: "Workflow entry point.", icon: Play },
+  TASK: { description: "Set a value in workflow context.", icon: ListChecks },
+  CONDITION: {
+    description: "Branch on a supported condition.",
+    icon: GitBranch,
+  },
+  APPROVAL: {
+    description: "Request review using a supported assignee strategy.",
+    icon: ShieldCheck,
+  },
+  END: { description: "Workflow completion point.", icon: Square },
+};
 const scalarTypeOptions = [
   { label: "String", value: "string" },
   { label: "Number", value: "number" },
@@ -81,19 +107,19 @@ const scalarTypeOptions = [
 ];
 
 function stepTone(type: WorkflowStepType) {
-  if (type === "START") return "bg-emerald-50 text-emerald-800";
-  if (type === "END") return "bg-slate-100 text-slate-700";
-  if (type === "CONDITION") return "bg-violet-50 text-violet-800";
-  if (type === "APPROVAL") return "bg-amber-50 text-amber-800";
-  return "bg-blue-50 text-blue-800";
+  if (type === "START") return "border-emerald-200 bg-emerald-50 text-emerald-800";
+  if (type === "END") return "border-slate-200 bg-slate-100 text-slate-700";
+  if (type === "CONDITION") return "border-violet-200 bg-violet-50 text-violet-800";
+  if (type === "APPROVAL") return "border-amber-200 bg-amber-50 text-amber-800";
+  return "border-blue-200 bg-blue-50 text-blue-800";
 }
 
 function stepColor(type: unknown) {
-  if (type === "START") return "#059669";
-  if (type === "END") return "#64748b";
-  if (type === "CONDITION") return "#7c3aed";
-  if (type === "APPROVAL") return "#d97706";
-  return "#2563eb";
+  if (type === "START") return "rgb(var(--color-success-text-rgb))";
+  if (type === "END") return "rgb(var(--color-text-muted-readable-rgb))";
+  if (type === "CONDITION") return "rgb(var(--color-accent-primary-rgb))";
+  if (type === "APPROVAL") return "rgb(var(--color-warning-text-rgb))";
+  return "rgb(var(--color-info-text-rgb))";
 }
 
 function isStepType(value: string): value is WorkflowStepType {
@@ -101,42 +127,68 @@ function isStepType(value: string): value is WorkflowStepType {
 }
 
 function WorkflowStepNode({ data, selected }: NodeProps<WorkflowCanvasNode>) {
+  const Icon = stepTypeDetails[data.stepType].icon;
+  const validationIssueCount =
+    typeof data.validationIssueCount === "number"
+      ? data.validationIssueCount
+      : 0;
   return (
     <div
-      className={`min-w-52 rounded-panel border bg-white shadow-card ${
-        selected ? "border-brand-500 ring-2 ring-brand-100" : "border-slate-200"
+      className={`w-60 rounded-panel border bg-surface shadow-card transition-shadow ${
+        selected
+          ? "border-brand-500 ring-2 ring-brand-100 shadow-popover"
+          : validationIssueCount > 0
+            ? "border-red-500"
+            : "border-border-subtle"
       }`}
     >
       {data.stepType !== "START" && (
         <Handle
-          className="!h-2.5 !w-2.5 !border-2 !border-white !bg-slate-500"
+          className="!h-3 !w-3 !border-2 !border-surface !bg-accent-secondary"
           position={Position.Top}
           type="target"
         />
       )}
-      <div className="space-y-2 px-4 py-3">
+      <div className="space-y-3 p-3.5">
         <div className="flex items-center justify-between gap-3">
-          <span
-            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide ${stepTone(data.stepType)}`}
-          >
-            {data.stepType}
-          </span>
-          <span className="max-w-28 truncate font-mono text-[10px] text-slate-400">
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              className={`grid size-7 shrink-0 place-items-center rounded-control border ${stepTone(data.stepType)}`}
+            >
+              <Icon aria-hidden="true" size={14} strokeWidth={2} />
+            </span>
+            <span
+              className={`truncate rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-wide ${stepTone(data.stepType)}`}
+            >
+              {data.stepType}
+            </span>
+          </div>
+          <span className="max-w-24 truncate font-mono text-[10px] text-text-muted">
             {data.stepKey}
           </span>
+          {validationIssueCount > 0 && (
+            <CircleAlert
+              aria-label={`${validationIssueCount} validation ${
+                validationIssueCount === 1 ? "issue" : "issues"
+              }`}
+              className="shrink-0 text-red-600"
+              role="img"
+              size={15}
+            />
+          )}
         </div>
-        <p className="max-w-48 truncate text-sm font-semibold text-slate-900">
+        <p className="truncate text-sm font-semibold text-text-primary">
           {data.name}
         </p>
         {data.stepType === "TASK" &&
           typeof data.configuration.key === "string" && (
-            <p className="truncate text-xs text-slate-500">
+            <p className="truncate text-xs text-text-secondary">
               Sets {data.configuration.key}
             </p>
           )}
         {data.stepType === "APPROVAL" &&
           typeof data.configuration.assigneeStrategy === "string" && (
-            <p className="truncate text-xs text-slate-500">
+            <p className="truncate text-xs text-text-secondary">
               {data.configuration.assigneeStrategy === "ROLE" &&
               typeof data.configuration.roleCode === "string"
                 ? `Role: ${data.configuration.roleCode}`
@@ -146,7 +198,7 @@ function WorkflowStepNode({ data, selected }: NodeProps<WorkflowCanvasNode>) {
       </div>
       {data.stepType !== "END" && (
         <Handle
-          className="!h-2.5 !w-2.5 !border-2 !border-white !bg-brand-600"
+          className="!h-3 !w-3 !border-2 !border-surface !bg-accent-primary"
           position={Position.Bottom}
           type="source"
         />
@@ -579,6 +631,13 @@ function TransitionProperties({
   );
 }
 
+function validationStepIndex(path: string): number | null {
+  const match = /^steps\[(\d+)\](?:\.|$)/.exec(path);
+  if (!match) return null;
+  const index = Number(match[1]);
+  return Number.isInteger(index) ? index : null;
+}
+
 function WorkflowGraphEditorContent({
   version,
   workflowName,
@@ -624,6 +683,37 @@ function WorkflowGraphEditorContent({
   const selectedEdgeSource = selectedEdge
     ? nodes.find((node) => node.id === selectedEdge.source)
     : undefined;
+  const nodeValidationCounts = useMemo(
+    () =>
+      nodes.map(
+        (_, nodeIndex) =>
+          validationResult?.issues.filter(
+            (issue) => validationStepIndex(issue.path) === nodeIndex,
+          ).length ?? 0,
+      ),
+    [nodes, validationResult],
+  );
+  const canvasNodes = useMemo(
+    () =>
+      nodes.map((node, index) => ({
+        ...node,
+        selected: node.id === selectedNodeId,
+        data: {
+          ...node.data,
+          validationIssueCount: nodeValidationCounts[index] ?? 0,
+        },
+      })),
+    [nodes, nodeValidationCounts, selectedNodeId],
+  );
+  const selectedNodeIndex = selectedNode
+    ? nodes.findIndex((node) => node.id === selectedNode.id)
+    : -1;
+  const selectedNodeValidationIssues =
+    selectedNodeIndex >= 0
+      ? validationResult?.issues.filter(
+          (issue) => validationStepIndex(issue.path) === selectedNodeIndex,
+        ) ?? []
+      : [];
 
   const onNodesChange: OnNodesChange<WorkflowCanvasNode> = useCallback(
     (changes) => {
@@ -809,50 +899,78 @@ function WorkflowGraphEditorContent({
   const canRemoveSelection = Boolean(selectedNode || selectedEdge);
   return (
     <section className="space-y-5">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="space-y-1">
+      <header className="flex flex-col gap-4 rounded-shell border border-border-subtle bg-surface p-4 shadow-card sm:p-5 xl:flex-row xl:items-center xl:justify-between">
+        <div className="min-w-0 space-y-2">
           <Link
-            className="text-sm font-medium text-brand-700 hover:text-brand-800"
+            className="inline-flex min-h-8 items-center gap-2 rounded-control px-2 text-sm font-medium text-brand-700 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
             to={workflowHref}
           >
-            ← Back to {workflowName}
+            <ArrowLeft aria-hidden="true" size={15} />
+            Back to {workflowName}
           </Link>
           <div className="flex flex-wrap items-center gap-2 pt-1">
-            <h2 className="text-xl font-semibold text-slate-900">
+            <h1 className="text-xl font-semibold tracking-tight text-text-primary sm:text-2xl">
               Workflow designer
-            </h2>
+            </h1>
             <Badge tone={version.status === "DRAFT" ? "amber" : "green"}>
               Version {version.versionNumber} · {version.status}
             </Badge>
             {isDirty && <Badge tone="amber">Unsaved changes</Badge>}
           </div>
-          <p className="text-sm text-slate-600">
-            Arrange supported steps and connect them into a validated workflow.
+          <p className="truncate text-sm font-medium text-text-secondary">
+            {workflowName}
+          </p>
+          <p className="text-sm text-text-muted">
+            Build with supported steps and connect them into a validated workflow.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            disabled={!canEdit || isSaving || !isDirty}
-            onClick={() => void saveDraft()}
-            variant="secondary"
-          >
-            {isSaving ? "Saving…" : "Save draft"}
-          </Button>
-          <Button
-            disabled={isValidating || isDirty}
-            onClick={() => void validateGraph()}
-            variant="secondary"
-          >
-            {isValidating ? "Validating…" : "Validate"}
-          </Button>
-          {canPublish && (
-            <Button
-              disabled={isDirty || isSaving || isValidating || isPublishing}
-              onClick={() => setPublishConfirmationOpen(true)}
+        <div className="flex flex-col gap-3 xl:items-end">
+          {canEdit && (
+            <p
+              aria-live="polite"
+              className={`flex items-center gap-2 text-xs font-medium ${
+                isDirty ? "text-amber-700" : "text-text-muted"
+              }`}
+              role="status"
             >
-              Publish version
-            </Button>
+              <span
+                aria-hidden="true"
+                className={`size-2 rounded-full ${
+                  isDirty ? "bg-amber-500" : "bg-emerald-500"
+                }`}
+              />
+              {isSaving
+                ? "Saving draft…"
+                : isDirty
+                  ? "Unsaved changes"
+                  : "All changes saved"}
+            </p>
           )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              disabled={!canEdit || isSaving || !isDirty}
+              onClick={() => void saveDraft()}
+              variant="secondary"
+            >
+              {isSaving ? "Saving…" : "Save draft"}
+            </Button>
+            <Button
+              disabled={isValidating || isPublishing || isDirty}
+              onClick={() => void validateGraph()}
+              title={isDirty ? "Save your changes before validation." : undefined}
+              variant="secondary"
+            >
+              {isValidating && !isPublishing ? "Validating…" : "Validate"}
+            </Button>
+            {canPublish && (
+              <Button
+                disabled={isDirty || isSaving || isValidating || isPublishing}
+                onClick={() => setPublishConfirmationOpen(true)}
+              >
+                Publish version
+              </Button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -895,13 +1013,37 @@ function WorkflowGraphEditorContent({
               : "The workflow has validation issues."}
           </p>
           {validationResult.issues.length > 0 && (
-            <ul className="mt-2 list-inside list-disc space-y-1 text-sm">
-              {validationResult.issues.map((issue, index) => (
-                <li key={`${issue.code}-${issue.path}-${index}`}>
-                  <span className="font-medium">{issue.path}:</span>{" "}
-                  {issue.message}
-                </li>
-              ))}
+            <ul className="mt-3 space-y-2 text-sm">
+              {validationResult.issues.map((issue, index) => {
+                const stepIndex = validationStepIndex(issue.path);
+                const targetNode =
+                  stepIndex === null ? undefined : nodes[stepIndex];
+                return (
+                  <li
+                    className="flex flex-col gap-2 rounded-control border border-red-200/70 bg-surface px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
+                    key={`${issue.code}-${issue.path}-${index}`}
+                  >
+                    <p>
+                      <span className="font-medium">{issue.path}:</span>{" "}
+                      {issue.message}
+                    </p>
+                    {targetNode && (
+                      <Button
+                        aria-label={`Inspect step ${targetNode.data.stepKey}`}
+                        className="shrink-0"
+                        onClick={() => {
+                          setSelectedNodeId(targetNode.id);
+                          setSelectedEdgeId(null);
+                        }}
+                        size="sm"
+                        variant="secondary"
+                      >
+                        Inspect step
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>
@@ -909,62 +1051,113 @@ function WorkflowGraphEditorContent({
 
       {!canEdit && version.status !== "DRAFT" && (
         <p
-          className="rounded-control border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700"
+          className="rounded-control border border-border-subtle bg-surface-raised px-4 py-3 text-sm text-text-secondary"
           role="note"
         >
           Published and retired workflow definitions are immutable.
         </p>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
+      <div className="grid gap-4 lg:grid-cols-[14rem_minmax(0,1fr)] xl:grid-cols-[15rem_minmax(0,1fr)_21rem]">
+        <aside
+          aria-label="Node palette"
+          className="rounded-panel border border-border-subtle bg-surface p-4 shadow-card sm:p-5"
+        >
+          <div className="mb-4">
+            <h3 className="text-sm font-semibold text-text-primary">
+              Step palette
+            </h3>
+            <p className="mt-1 text-xs leading-5 text-text-muted">
+              Choose a step to add it, or drag it onto the canvas.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 lg:grid-cols-1">
+            {nodeTypes.map((type) => {
+              const { description, icon: Icon } = stepTypeDetails[type];
+              const startAlreadyExists =
+                type === "START" &&
+                nodes.some((node) => node.data.stepType === "START");
+              return (
+                <Button
+                  aria-describedby={`palette-description-${type}`}
+                  aria-label={type}
+                  className="h-full min-h-24 flex-col items-start justify-start gap-2 whitespace-normal px-3 py-3 text-left"
+                  disabled={!canEdit || startAlreadyExists}
+                  draggable={canEdit && !startAlreadyExists}
+                  key={type}
+                  onClick={() => addNode(type)}
+                  onDragStart={(event) => {
+                    event.dataTransfer.setData(
+                      "application/flowforge-step",
+                      type,
+                    );
+                    event.dataTransfer.effectAllowed = "move";
+                  }}
+                  title={description}
+                  variant="secondary"
+                >
+                  <span className="flex items-center gap-2">
+                    <span
+                      className={`grid size-7 shrink-0 place-items-center rounded-control border ${stepTone(type)}`}
+                    >
+                      <Icon aria-hidden="true" size={14} />
+                    </span>
+                    <span className="text-xs font-semibold">{type}</span>
+                  </span>
+                  <span
+                    className="text-left text-[11px] font-normal leading-4 text-text-muted"
+                    id={`palette-description-${type}`}
+                  >
+                    {description}
+                  </span>
+                </Button>
+              );
+            })}
+          </div>
+        </aside>
+
         <section
           aria-label="Workflow canvas"
-          className="overflow-hidden rounded-panel border border-slate-200 bg-white shadow-card"
+          className="min-w-0 overflow-hidden rounded-panel border border-border-subtle bg-surface shadow-card"
           onDragOver={(event) => event.preventDefault()}
           onDrop={handleDrop}
         >
-          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 px-4 py-3">
-            <span className="mr-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Add step
-            </span>
-            {nodeTypes.map((type) => (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle px-4 py-3">
+            <div>
+              <h3 className="text-sm font-semibold text-text-primary">
+                Canvas
+              </h3>
+              <p className="mt-0.5 text-xs text-text-muted">
+                Connect steps to define the workflow path.
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <p className="hidden text-xs text-text-muted sm:block">
+                {nodes.length} steps · {edges.length} transitions
+              </p>
               <Button
-                disabled={
-                  !canEdit ||
-                  (type === "START" &&
-                    nodes.some((node) => node.data.stepType === "START"))
-                }
-                key={type}
-                onClick={() => addNode(type)}
-                draggable={canEdit}
-                onDragStart={(event) => {
-                  event.dataTransfer.setData(
-                    "application/flowforge-step",
-                    type,
-                  );
-                  event.dataTransfer.effectAllowed = "move";
-                }}
+                disabled={!canEdit || !canRemoveSelection}
+                onClick={deleteSelection}
                 size="sm"
-                variant="secondary"
+                variant="danger"
               >
-                {type}
+                Delete selected
               </Button>
-            ))}
-            <Button
-              className="ml-auto"
-              disabled={!canEdit || !canRemoveSelection}
-              onClick={deleteSelection}
-              size="sm"
-              variant="danger"
-            >
-              Delete selected
-            </Button>
+            </div>
           </div>
-          <div className="h-[68vh] min-h-[480px]">
+          <div className="h-[58vh] min-h-[360px] sm:min-h-[420px] xl:h-[72vh]">
             <ReactFlow<WorkflowCanvasNode, WorkflowCanvasEdge>
+              className="workflow-designer-flow"
               defaultEdgeOptions={{
                 type: "smoothstep",
-                markerEnd: { type: MarkerType.ArrowClosed },
+                markerEnd: {
+                  type: MarkerType.ArrowClosed,
+                  color: "rgb(var(--color-accent-primary-rgb))",
+                },
+                style: {
+                  stroke: "rgb(var(--color-border-strong-rgb))",
+                  strokeWidth: 1.75,
+                },
               }}
               deleteKeyCode={canEdit ? ["Backspace", "Delete"] : null}
               edges={edges}
@@ -972,7 +1165,7 @@ function WorkflowGraphEditorContent({
               fitViewOptions={{ padding: 0.2 }}
               minZoom={0.25}
               maxZoom={2}
-              nodes={nodes}
+              nodes={canvasNodes}
               nodesConnectable={canEdit}
               nodesDraggable={canEdit}
               nodeTypes={customNodeTypes}
@@ -993,7 +1186,7 @@ function WorkflowGraphEditorContent({
               }}
             >
               <Background
-                color="#cbd5e1"
+                color="rgb(var(--color-border-strong-rgb) / 0.55)"
                 gap={24}
                 size={1}
                 variant={BackgroundVariant.Dots}
@@ -1008,12 +1201,41 @@ function WorkflowGraphEditorContent({
           </div>
         </section>
 
-        <aside className="rounded-panel border border-slate-200 bg-white p-4 shadow-card">
-          <h3 className="text-sm font-semibold text-slate-900">
-            Properties
-          </h3>
+        <aside
+          aria-label="Properties inspector"
+          className="min-w-0 rounded-panel border border-border-subtle bg-surface p-4 shadow-card lg:col-span-2 xl:col-span-1"
+          id="workflow-properties"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-3">
+            <h3 className="text-sm font-semibold text-text-primary">
+              Properties
+            </h3>
+            {selectedNode && (
+              <Badge tone="neutral">
+                {selectedNode.data.stepType}
+              </Badge>
+            )}
+            {selectedEdge && <Badge tone="blue">Transition</Badge>}
+          </div>
           {selectedNode ? (
             <div className="mt-4">
+              {selectedNodeValidationIssues.length > 0 && (
+                <div
+                  className="mb-4 rounded-control border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                  role="alert"
+                >
+                  <p className="font-semibold">
+                    Backend validation for this step
+                  </p>
+                  <ul className="mt-2 list-disc space-y-1 pl-4">
+                    {selectedNodeValidationIssues.map((issue, index) => (
+                      <li key={`${issue.code}-${issue.path}-${index}`}>
+                        {issue.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <NodeProperties
                 disabled={!canEdit}
                 node={selectedNode}
@@ -1030,9 +1252,15 @@ function WorkflowGraphEditorContent({
               />
             </div>
           ) : (
-            <p className="mt-2 text-sm text-slate-500">
-              Select a step or transition on the canvas to edit its properties.
-            </p>
+            <div className="mt-4 rounded-control border border-dashed border-border-strong bg-surface-raised px-4 py-5 text-center">
+              <p className="text-sm font-medium text-text-secondary">
+                Nothing selected
+              </p>
+              <p className="mt-1 text-xs leading-5 text-text-muted">
+                Select a step or transition on the canvas to inspect its
+                properties.
+              </p>
+            </div>
           )}
         </aside>
       </div>

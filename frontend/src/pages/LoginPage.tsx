@@ -129,7 +129,7 @@ export function LoginPage() {
             <p className="text-center text-sm text-slate-600">
               Need an account?{" "}
               <Link
-                className="font-medium text-brand-700 hover:text-brand-800"
+                className="font-medium text-brand-700 hover:text-accent-primary"
                 to="/register"
               >
                 Create one

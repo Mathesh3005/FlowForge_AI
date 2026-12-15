@@ -348,6 +348,10 @@ describe("approval inbox", () => {
     ).toBeVisible();
     expect(screen.getByText("Role FINANCE_REVIEWER")).toBeVisible();
     expect(screen.getByText(workflowInstanceId)).toBeVisible();
+    expect(screen.getByText(stepExecutionId)).toBeVisible();
+    expect(screen.getByText(requesterMembershipId)).toBeVisible();
+    expect(screen.getByRole("columnheader", { name: "Step execution" })).toBeVisible();
+    expect(screen.getByRole("columnheader", { name: "Requested by" })).toBeVisible();
     expect(screen.getByText("21")).toBeVisible();
     expect(
       requests.some(
@@ -410,6 +414,18 @@ describe("approval inbox", () => {
     expect(
       screen.queryByText("Internal approval service diagnostics."),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows a detail skeleton while the approval task is loading", async () => {
+    responseDelay = 60;
+    renderApprovals(`/approvals/${taskId}?tenantId=${tenantId}`);
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Loading approval details",
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Approval details" }),
+    ).toBeVisible();
   });
 
   it("does not call inbox APIs without APPROVAL_TASK_READ", () => {

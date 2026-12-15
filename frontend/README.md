@@ -21,13 +21,13 @@ proxy or a backend CORS policy that allows credentialed requests.
 ## Application structure
 
 - `src/app/` wires React Router, TanStack Query, and session-based auth guards.
-- `src/lib/` contains the shared Axios client and implemented auth, dashboard,
-  and workflow API calls.
+- `src/lib/` contains the shared Axios client and tenant-scoped auth, dashboard,
+  workflow, execution, approval, employee, and membership API calls.
 - `src/layout/` contains the responsive sidebar, header, and route outlet.
 - `src/components/ui/` contains reusable controls, table, dialog, badge, and
   loading/error/empty states.
-- `src/pages/` contains the sign-in, dashboard, and workflow-management pages,
-  remaining route placeholders, and the not-found page.
+- `src/pages/` contains the authentication, dashboard, workflow, execution,
+  approval, employee, settings, and not-found pages.
 - `src/styles/` defines the global type, color, radius, shadow, and motion tokens.
 
 ## Authentication contract
@@ -78,9 +78,10 @@ responses follow the shared session-expiration flow.
 | Running/failed execution metrics and status distribution | `GET /api/v1/tenants/{tenantId}/workflow-instances`; the dashboard reads `totalElements` for each backend-supported execution status and displays recent instances from the unfiltered page. |
 | Pending approvals | `GET /api/v1/tenants/{tenantId}/approval-tasks`; this is the authenticated member's pending inbox, counted from `totalElements`. |
 
-The backend has no dashboard aggregation or activity-feed endpoint. Status
-counts are therefore derived from individual supported status-filtered list
-requests; recent activity combines workflow updates and workflow-instance
+The backend has no combined dashboard aggregation or activity-feed endpoint.
+Execution status counts use the dedicated tenant-scoped
+`GET /api/v1/tenants/{tenantId}/workflow-instances/status-counts` endpoint;
+recent activity is assembled from workflow updates and workflow-instance
 creation timestamps, and execution entries link to the existing executions
 route. The Create workflow action opens Workflows, where workflow creation is
 implemented. The Workflow designer navigation route is a landing page; open a
@@ -158,13 +159,14 @@ when the membership also has `WORKFLOW_READ`.
 | `POST /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/cancel` | `WORKFLOW_RUN_CANCEL` | Confirms and cancels only `PENDING`, `RUNNING`, or `WAITING_FOR_APPROVAL` instances; the shared Axios client supplies session cookies and CSRF protection. Successful cancellation refreshes the detail, list, and status counts. |
 
 The status overview reads backend `totalElements` counts for each supported
-execution status. The API has no workflow-instance status-transition event
-stream, step-execution read endpoint, or step-attempt/retry history endpoint.
-Consequently, the detail page shows only the lifecycle timestamps present in
-the instance response and does not fabricate step timelines, step durations,
-retry records, or failure details. `WORKFLOW_RUN_READ` grants access to full
-input, context, and output values, so these values are rendered only after that
-permission check. API errors are shown with sanitized messages.
+execution status. The detail page shows lifecycle timestamps and persisted
+step/attempt evidence from `GET
+/api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/steps`; it does not
+fabricate missing step durations or status-transition events. Failed executions
+also support an evidence-based AI explanation through
+`POST .../{instanceId}/ai-failure-explanation`. The explanation is informational
+and does not retry or modify a workflow. Raw input, context, and output
+payloads are not rendered. API errors are shown with sanitized messages.
 
 ## Routes
 
@@ -212,7 +214,31 @@ connection rules, node deletion, property updates, transition conditions, and
 serialization to the backend definition shape.
 Execution monitoring tests cover tenant-scoped history, pagination and
 supported filters, status counts, empty/error/permission states, detail data,
-and permission-gated cancellation.
+persisted step/attempt evidence, AI explanation handling, and permission-gated
+cancellation.
+
+## Employees and settings
+
+The employee directory uses the existing tenant-scoped employee API. Listing
+supports backend `search`, exact `department`, `status`, `page`, `size`, `sort`,
+and `direction` parameters; search is limited to 100 characters, page size to
+100, and sort fields to `employeeNumber`, `department`, `jobTitle`,
+`employmentStatus`, `startDate`, and `createdAt`. Create, edit, and employment
+status changes use the `EMPLOYEE_CREATE`, `EMPLOYEE_UPDATE`, and
+`EMPLOYEE_STATUS_MANAGE` permissions respectively. Creating an employee links
+an existing membership by ID. Membership name, email, status, and roles are
+queried only when `MEMBERSHIP_READ` is present; otherwise the page displays only
+employee data and details already available in the authenticated user's own
+membership summary.
+
+Settings displays the current-user identity and membership summaries returned
+by `/auth/me`, plus the existing dark/light theme preference. Theme preference
+is the only setting persisted by this page (`flowforge-theme`); profile,
+security, and notification editing are not supported.
+
+Employee/settings tests cover tenant scoping, supported filters and pagination,
+create/edit/status requests, permission-gated actions and membership
+enrichment, empty/error states, and read-only account/theme display.
 
 ## Approval inbox
 
@@ -251,10 +277,10 @@ errors, conflicts, loading, empty, and sanitized API-error states.
 
 ## Phase 5.8 integration verification
 
-The current verification distinguishes frontend tests from backend and live
-integration tests:
+The following records the previous Stage 5.8 verification; it is historical
+evidence rather than a result of the current Stage 8 checks:
 
-- Frontend: `npm run lint`, `npm run typecheck`, `npm test` (66 tests), and
+- Frontend at that stage: `npm run lint`, `npm run typecheck`, `npm test` (66 tests), and
   `npm run build` passed. The production build reports a non-fatal JavaScript
   chunk-size warning. One initial full test run during a concurrent backend
   build timed out in an authentication test; that test passed alone and the
@@ -269,9 +295,10 @@ integration tests:
   published immutability, execution history/details/cancellation, approval
   inbox/details/approve/reject/history, and selected 401/403/404 security
   cases. No production or configured local database was used.
-- Browser E2E: not run. The frontend has no Playwright, Cypress, or other
-  browser-test configuration; no browser runtime was downloaded. The live API
-  checks exercise the proxy and backend, not React interactions in a browser.
+- Browser E2E: the frontend has a Playwright configuration and an
+  authentication/workflow/approval journey. `npm run test:e2e` invokes the
+  backend `LiveFrontendIntegrationTest`, which starts the frontend and runs the
+  Playwright journey against a disposable Testcontainers database.
 
 The live checks verified logout invalidation, not an idle-timeout expiration.
 Passing these checks does not replace a formal security review or establish

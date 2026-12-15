@@ -7,7 +7,6 @@ import {
   Button,
   EmptyState,
   ErrorState,
-  LoadingState,
   Select,
   Table,
   type TableColumn,
@@ -16,8 +15,10 @@ import {
   approvalQueryKeys,
   listPendingApprovals,
 } from "../lib/approval-api";
-import type { ApprovalTaskStatus } from "../lib/dashboard-api";
-import type { ApprovalTaskSummary } from "../lib/dashboard-api";
+import type {
+  ApprovalTaskStatus,
+  ApprovalTaskSummary,
+} from "../lib/dashboard-api";
 import { getApiErrorResponse } from "../lib/api-errors";
 import { getApprovalErrorMessage } from "../lib/approval-errors";
 
@@ -92,6 +93,29 @@ function assignmentLabel(
     assignees.push(`Role ${task.assignedRoleCode}`);
   }
   return assignees.length > 0 ? assignees.join(" · ") : "Unassigned";
+}
+
+function ApprovalInboxSkeleton() {
+  return (
+    <section aria-label="Loading your approval inbox" className="space-y-6">
+      <div className="h-20 animate-pulse rounded-panel border border-border-subtle bg-surface" />
+      <div className="h-32 animate-pulse rounded-panel border border-border-subtle bg-surface" />
+      <div
+        aria-label="Loading your approval inbox"
+        className="space-y-3 rounded-panel border border-border-subtle bg-surface p-5"
+        role="status"
+      >
+        <span className="sr-only">Loading your approval inbox…</span>
+        {Array.from({ length: 5 }, (_, index) => (
+          <div
+            aria-hidden="true"
+            className="h-12 animate-pulse rounded-control bg-surface-raised"
+            key={index}
+          />
+        ))}
+      </div>
+    </section>
+  );
 }
 
 export function ApprovalsPage() {
@@ -172,7 +196,7 @@ export function ApprovalsPage() {
   }
 
   if (inboxQuery.isPending) {
-    return <LoadingState label="Loading your approval inbox…" />;
+    return <ApprovalInboxSkeleton />;
   }
 
   if (inboxQuery.isError) {
@@ -215,12 +239,12 @@ export function ApprovalsPage() {
     },
     {
       key: "workflow",
-      header: "Workflow",
+      header: "Workflow ID",
       render: (task) => (
         <div className="min-w-44">
           {canReadWorkflows && tenantId ? (
             <Link
-              className="break-all font-mono text-xs text-brand-700 hover:text-brand-800"
+              className="break-all font-mono text-xs text-brand-700 hover:text-accent-primary"
               to={workflowHref(task.workflowDefinitionId, tenantId)}
               title={task.workflowDefinitionId}
             >
@@ -241,7 +265,7 @@ export function ApprovalsPage() {
         <div className="min-w-44">
           {canReadExecutions && tenantId ? (
             <Link
-              className="break-all font-mono text-xs text-brand-700 hover:text-brand-800"
+              className="break-all font-mono text-xs text-brand-700 hover:text-accent-primary"
               to={executionHref(task.workflowInstanceId, tenantId)}
               title={task.workflowInstanceId}
             >
@@ -253,6 +277,24 @@ export function ApprovalsPage() {
             </span>
           )}
         </div>
+      ),
+    },
+    {
+      key: "step",
+      header: "Step execution",
+      render: (task) => (
+        <span className="min-w-40 break-all font-mono text-xs text-text-secondary">
+          {task.stepExecutionId}
+        </span>
+      ),
+    },
+    {
+      key: "requester",
+      header: "Requested by",
+      render: (task) => (
+        <span className="min-w-40 break-all font-mono text-xs text-text-secondary">
+          {task.requestedByMembershipId}
+        </span>
       ),
     },
     {
@@ -301,10 +343,10 @@ export function ApprovalsPage() {
     <section className="space-y-6">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="text-2xl font-semibold tracking-tight text-text-primary">
             Approval inbox
           </h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-text-secondary">
             Review pending tasks assigned to your membership or tenant roles.
           </p>
         </div>
@@ -321,28 +363,37 @@ export function ApprovalsPage() {
             />
           </div>
         ) : (
-          <div className="rounded-control border border-slate-200 bg-white px-4 py-2.5">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+          <div className="rounded-control border border-border-subtle bg-surface px-4 py-2.5">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-text-muted">
               Workspace
             </p>
-            <p className="mt-0.5 text-sm font-medium text-slate-900">
+            <p className="mt-0.5 text-sm font-medium text-text-primary">
               {selectedMembership.tenantName}
             </p>
           </div>
         )}
       </header>
 
-      <article className="rounded-panel border border-slate-200 bg-white p-5 shadow-card">
+      <article
+        aria-labelledby="pending-approvals-heading"
+        className="rounded-panel border border-border-subtle bg-surface-raised p-5 shadow-card sm:p-6"
+      >
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="text-sm font-medium text-slate-600">
+            <h2
+              className="text-sm font-medium text-text-secondary"
+              id="pending-approvals-heading"
+            >
               Pending approvals
             </h2>
-            <p className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">
+            <p
+              aria-live="polite"
+              className="mt-3 text-3xl font-semibold tracking-tight text-text-primary"
+            >
               {totalElements.toLocaleString()}
             </p>
           </div>
-          <p className="max-w-md text-sm text-slate-500">
+          <p className="max-w-md text-sm leading-6 text-text-secondary">
             Total pending tasks assigned directly to you or to one of your
             workspace roles. The backend inbox does not support status filters.
           </p>
@@ -352,12 +403,12 @@ export function ApprovalsPage() {
       <section aria-labelledby="approval-list-heading" className="space-y-4">
         <div>
           <h2
-            className="text-base font-semibold text-slate-900"
+            className="text-base font-semibold text-text-primary"
             id="approval-list-heading"
           >
             Pending tasks
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-text-secondary">
             Oldest tasks appear first, as returned by the backend.
           </p>
         </div>
@@ -369,7 +420,7 @@ export function ApprovalsPage() {
           rows={tasks}
         />
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <p aria-live="polite" className="text-sm text-slate-500">
+          <p aria-live="polite" className="text-sm text-text-secondary">
             {firstRecord}–{lastRecord} of {totalElements.toLocaleString()} tasks
           </p>
           <div className="flex gap-2">
@@ -380,7 +431,7 @@ export function ApprovalsPage() {
             >
               Previous
             </Button>
-            <span className="flex min-h-10 items-center px-2 text-sm text-slate-600">
+            <span className="flex min-h-10 items-center px-2 text-sm text-text-secondary">
               Page {totalPages === 0 ? 0 : page + 1} of {totalPages}
             </span>
             <Button

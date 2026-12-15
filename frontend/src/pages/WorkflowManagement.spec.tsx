@@ -519,6 +519,35 @@ describe("workflow management", () => {
     ).toBe(true);
   });
 
+  it("shows workflow summary cards and applies the selected sort to the API query", async () => {
+    const user = userEvent.setup();
+    renderWorkflows();
+
+    const workflowLink = await screen.findByRole("link", {
+      name: "Quarterly review",
+    });
+    const workflowCard = workflowLink.closest("article");
+    if (!workflowCard) throw new Error("Missing workflow summary card.");
+    expect(
+      within(workflowCard).getByText("Review quarterly reports"),
+    ).toBeVisible();
+    expect(within(workflowCard).getByText("PUBLISHED")).toBeVisible();
+    expect(within(workflowCard).getByText("v2")).toBeVisible();
+    expect(within(workflowCard).getByText("Last updated")).toBeVisible();
+
+    await user.selectOptions(screen.getByLabelText("Sort by"), "name:asc");
+    await waitFor(() => {
+      expect(
+        requests.some(
+          ({ path, params }) =>
+            path.endsWith("/workflows") &&
+            params.get("sort") === "name" &&
+            params.get("direction") === "asc",
+        ),
+      ).toBe(true);
+    });
+  });
+
   it("sends supported search and status filters to the list endpoint", async () => {
     const user = userEvent.setup();
     renderWorkflows();
@@ -567,6 +596,9 @@ describe("workflow management", () => {
       screen.getByRole("status", { name: "Loading workflows" }),
     ).toBeInTheDocument();
     expect(await screen.findByText("No workflows yet")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Create your first workflow" }),
+    ).toBeVisible();
   });
 
   it("shows a sanitized API failure and a clear permission-denied state", async () => {
@@ -657,6 +689,8 @@ describe("workflow management", () => {
     ).toBeVisible();
     expect(screen.getByText("Version 2", { selector: "span" })).toBeVisible();
     expect(screen.getByText("Version 1", { selector: "span" })).toBeVisible();
+    expect(screen.getByText("Current published")).toBeVisible();
+    expect(screen.getByText("Current")).toBeVisible();
     expect(screen.getByText("Published versions are immutable.")).toBeVisible();
     expect(
       requests.some(
@@ -904,6 +938,11 @@ describe("workflow management", () => {
                 path: "steps",
                 message: "A workflow version must contain at least one END step.",
               },
+              {
+                code: "INVALID_STEP_CONFIGURATION",
+                path: "steps[0].configuration",
+                message: "A workflow step has an invalid configuration.",
+              },
             ],
           },
         };
@@ -921,6 +960,11 @@ describe("workflow management", () => {
     expect(
       screen.getByText("A workflow version must contain at least one END step."),
     ).toBeVisible();
+    expect(
+      screen.getByText("A workflow step has an invalid configuration."),
+    ).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Inspect step start" }));
+    expect(screen.getByLabelText("Step name")).toHaveValue("Start");
     expect(
       requests.some(
         ({ method, path }) =>

@@ -11,6 +11,7 @@ import {
   ErrorState,
   LoadingState,
 } from "../components/ui";
+import { WorkflowExecutionTimeline } from "../components/executions/ExecutionEvidenceTimeline";
 import {
   cancelWorkflowInstance,
   executionQueryKeys,
@@ -82,33 +83,6 @@ function formatDuration(startedAt: string | null, completedAt: string | null) {
 function workflowHref(workflowId: string, tenantId: string) {
   const query = new URLSearchParams({ tenantId });
   return `/workflows/${encodeURIComponent(workflowId)}?${query.toString()}`;
-}
-
-function DataPanel({
-  title,
-  value,
-  emptyDescription,
-}: {
-  title: string;
-  value: Record<string, unknown> | null;
-  emptyDescription: string;
-}) {
-  const isEmpty = value === null || Object.keys(value).length === 0;
-  return (
-    <section
-      aria-label={title}
-      className="min-w-0 rounded-panel border border-slate-200 bg-white p-5 shadow-card"
-    >
-      <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
-      {isEmpty ? (
-        <p className="mt-3 text-sm text-slate-500">{emptyDescription}</p>
-      ) : (
-        <pre className="mt-3 max-h-96 overflow-auto rounded-control bg-slate-50 p-4 text-xs leading-5 text-slate-700">
-          {JSON.stringify(value, null, 2)}
-        </pre>
-      )}
-    </section>
-  );
 }
 
 function LifecyclePanel({ instance }: { instance: WorkflowInstanceDetail }) {
@@ -275,7 +249,7 @@ export function ExecutionDetailsPage() {
     return (
       <div className="space-y-4">
         <Link
-          className="text-sm font-medium text-brand-700 hover:text-brand-800"
+          className="text-sm font-medium text-brand-700 hover:text-accent-primary"
           to={tenantId ? `/executions?${new URLSearchParams({ tenantId })}` : "/executions"}
         >
           Back to executions
@@ -308,7 +282,7 @@ export function ExecutionDetailsPage() {
     <section className="space-y-6">
       <header className="space-y-4">
         <Link
-          className="text-sm font-medium text-brand-700 hover:text-brand-800"
+          className="text-sm font-medium text-brand-700 hover:text-accent-primary"
           to={listHref}
         >
           Back to executions
@@ -364,7 +338,7 @@ export function ExecutionDetailsPage() {
             <dd className="mt-1 break-all text-sm">
               {canReadWorkflow && tenantId ? (
                 <Link
-                  className="font-mono text-brand-700 hover:text-brand-800"
+                  className="font-mono text-brand-700 hover:text-accent-primary"
                   to={workflowHref(instance.workflowId, tenantId)}
                 >
                   {instance.workflowId}
@@ -396,37 +370,12 @@ export function ExecutionDetailsPage() {
         </dl>
       </section>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <LifecyclePanel instance={instance} />
-        {instance.status === "FAILED" && tenantId ? (
-          <WorkflowFailureExplanationPanel instanceId={instance.id} tenantId={tenantId} />
-        ) : (
-          <section className="rounded-panel border border-slate-200 bg-white p-5 shadow-card">
-            <h2 className="text-sm font-semibold text-slate-900">Step execution evidence</h2>
-            <p className="mt-2 text-sm leading-6 text-slate-600">
-              Detailed failure evidence and the AI explanation panel are available when an execution has failed.
-            </p>
-          </section>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <DataPanel
-          emptyDescription="No input data was recorded for this execution."
-          title="Input data"
-          value={instance.inputData}
-        />
-        <DataPanel
-          emptyDescription="No context data was recorded for this execution."
-          title="Context data"
-          value={instance.contextData}
-        />
-        <DataPanel
-          emptyDescription="No output data is available for this execution."
-          title="Output data"
-          value={instance.outputData}
-        />
-      </div>
+      <LifecyclePanel instance={instance} />
+      {instance.status === "FAILED" && tenantId ? (
+        <WorkflowFailureExplanationPanel instanceId={instance.id} tenantId={tenantId} />
+      ) : tenantId ? (
+        <WorkflowExecutionTimeline instanceId={instance.id} tenantId={tenantId} />
+      ) : null}
 
       <Dialog
         description="This cancels the active workflow instance and cannot be undone."

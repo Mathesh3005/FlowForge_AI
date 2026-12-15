@@ -136,7 +136,7 @@ export function WorkflowCanvasPage() {
         />
         <div className="text-center">
           <Link
-            className="text-sm font-medium text-brand-700 hover:text-brand-800"
+            className="text-sm font-medium text-brand-700 hover:text-accent-primary"
             to="/workflows"
           >
             View workflows
@@ -155,7 +155,7 @@ export function WorkflowCanvasPage() {
         />
         <div className="text-center">
           <Link
-            className="text-sm font-medium text-brand-700 hover:text-brand-800"
+            className="text-sm font-medium text-brand-700 hover:text-accent-primary"
             to={`/workflows?${new URLSearchParams({
               tenantId: membership.tenantId,
             })}`}

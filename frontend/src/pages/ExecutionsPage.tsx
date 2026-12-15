@@ -69,6 +69,33 @@ function formatDate(value: string | null) {
   }).format(date);
 }
 
+function formatDuration(
+  startedAt: string | null,
+  completedAt: string | null,
+  status: ExecutionStatus,
+) {
+  if (!startedAt) return "Not recorded";
+  if (!completedAt) {
+    return ["PENDING", "RUNNING", "WAITING_FOR_APPROVAL"].includes(status)
+      ? "In progress"
+      : "Not available";
+  }
+
+  const start = new Date(startedAt).getTime();
+  const end = new Date(completedAt).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
+    return "Not available";
+  }
+
+  const totalSeconds = Math.floor((end - start) / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${seconds}s`;
+  return `${seconds}s`;
+}
+
 function executionHref(instanceId: string, tenantId: string) {
   const query = new URLSearchParams({ tenantId });
   return `/executions/${encodeURIComponent(instanceId)}?${query.toString()}`;
@@ -87,15 +114,17 @@ function MetricCard({
   count: number;
 }) {
   return (
-    <article className="rounded-panel border border-slate-200 bg-white p-4 shadow-card sm:p-5">
+    <article className="rounded-panel border border-border-subtle bg-surface-raised p-4 shadow-card transition-colors hover:bg-surface-hover sm:p-5">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-sm font-medium text-slate-600">{statusLabels[status]}</h2>
-        <Badge tone={statusTone(status)}>{status}</Badge>
+        <h2 className="text-sm font-medium text-text-secondary">{statusLabels[status]}</h2>
+        <Badge aria-label={`${statusLabels[status]} execution status`} tone={statusTone(status)}>
+          {status}
+        </Badge>
       </div>
-      <p className="mt-4 text-3xl font-semibold tracking-tight text-slate-900">
+      <p className="mt-4 text-3xl font-semibold tracking-tight text-text-primary">
         {count.toLocaleString()}
       </p>
-      <p className="mt-1 text-xs text-slate-500">Executions in this workspace</p>
+      <p className="mt-1 text-xs text-text-muted">Executions in this workspace</p>
     </article>
   );
 }
@@ -134,7 +163,7 @@ function LoadingCards() {
       {executionStatuses.map((status) => (
         <div
           aria-hidden="true"
-          className="h-28 animate-pulse rounded-panel border border-slate-200 bg-white"
+          className="h-28 animate-pulse rounded-panel border border-border-subtle bg-surface"
           key={status}
         />
       ))}
@@ -271,12 +300,12 @@ export function ExecutionsPage() {
     },
     {
       key: "workflow",
-      header: "Workflow",
+      header: "Workflow ID",
       render: (instance) => (
         <div className="min-w-48">
           {canReadWorkflows && tenantId ? (
             <Link
-              className="break-all font-mono text-xs text-brand-700 hover:text-brand-800"
+              className="break-all font-mono text-xs text-brand-700 hover:text-accent-primary"
               to={workflowHref(instance.workflowId, tenantId)}
               title={instance.workflowId}
             >
@@ -306,6 +335,15 @@ export function ExecutionsPage() {
         <time className="whitespace-nowrap text-slate-600" dateTime={instance.startedAt ?? undefined}>
           {formatDate(instance.startedAt)}
         </time>
+      ),
+    },
+    {
+      key: "duration",
+      header: "Duration",
+      render: (instance) => (
+        <span className="whitespace-nowrap text-text-secondary">
+          {formatDuration(instance.startedAt, instance.completedAt, instance.status)}
+        </span>
       ),
     },
     {
@@ -345,10 +383,10 @@ export function ExecutionsPage() {
     <section className="space-y-6">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="text-2xl font-semibold tracking-tight text-text-primary">
             Execution monitoring
           </h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-text-secondary">
             Review workflow runs and their current status.
           </p>
         </div>
@@ -365,11 +403,11 @@ export function ExecutionsPage() {
             />
           </div>
         ) : (
-          <div className="rounded-control border border-slate-200 bg-white px-4 py-2.5">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">
+          <div className="rounded-control border border-border-subtle bg-surface px-4 py-2.5">
+            <p className="text-[11px] font-medium uppercase tracking-wide text-text-muted">
               Workspace
             </p>
-            <p className="mt-0.5 text-sm font-medium text-slate-900">{tenantName}</p>
+            <p className="mt-0.5 text-sm font-medium text-text-primary">{tenantName}</p>
           </div>
         )}
       </header>
@@ -377,12 +415,12 @@ export function ExecutionsPage() {
       <section aria-labelledby="execution-status-heading" className="space-y-3">
         <div>
           <h2
-            className="text-base font-semibold text-slate-900"
+            className="text-base font-semibold text-text-primary"
             id="execution-status-heading"
           >
             Status overview
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-text-secondary">
             Counts reflect all tenant runs, not only the current page.
           </p>
         </div>
@@ -402,18 +440,18 @@ export function ExecutionsPage() {
       <section aria-labelledby="execution-history-heading" className="space-y-4">
         <div>
           <h2
-            className="text-base font-semibold text-slate-900"
+            className="text-base font-semibold text-text-primary"
             id="execution-history-heading"
           >
-            Execution history
+            Search and filter executions
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
-            Newest runs appear first. The backend supports status and exact workflow ID filters.
+          <p className="mt-1 text-sm text-text-secondary">
+            Newest runs appear first. Search by workflow ID and filter using backend-supported statuses.
           </p>
         </div>
 
         <form
-          className="grid grid-cols-1 items-end gap-3 rounded-panel border border-slate-200 bg-white p-4 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,0.7fr)_minmax(18rem,1.3fr)_auto]"
+          className="grid grid-cols-1 items-end gap-3 rounded-panel border border-border-subtle bg-surface-raised p-4 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,0.7fr)_minmax(18rem,1.3fr)_auto]"
           onSubmit={handleFilterSubmit}
         >
           <Select
@@ -452,7 +490,7 @@ export function ExecutionsPage() {
         {listQuery.isPending ? (
           <div
             aria-label="Loading executions"
-            className="min-h-64 animate-pulse rounded-panel border border-slate-200 bg-white"
+            className="min-h-64 animate-pulse rounded-panel border border-border-subtle bg-surface"
             role="status"
           />
         ) : listQuery.isError ? (
@@ -482,7 +520,7 @@ export function ExecutionsPage() {
               rows={records}
             />
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-sm text-slate-500" aria-live="polite">
+              <p className="text-sm text-text-secondary" aria-live="polite">
                 {firstRecord}–{lastRecord} of {totalElements.toLocaleString()} executions
               </p>
               <div className="flex gap-2">
@@ -493,7 +531,7 @@ export function ExecutionsPage() {
                 >
                   Previous
                 </Button>
-                <span className="flex min-h-10 items-center px-2 text-sm text-slate-600">
+                <span className="flex min-h-10 items-center px-2 text-sm text-text-secondary">
                   Page {totalPages === 0 ? 0 : page + 1} of {totalPages}
                 </span>
                 <Button

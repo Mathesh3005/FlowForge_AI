@@ -11,9 +11,9 @@ export function WorkflowDesignerPage() {
             <Blocks aria-hidden="true" size={20} />
           </span>
           <div>
-            <h2 className="text-xl font-semibold text-slate-900">
+            <h1 className="text-xl font-semibold text-slate-900">
               Workflow designer
-            </h2>
+            </h1>
             <p className="mt-1 text-sm text-slate-600">
               Open a draft from its workflow details to edit it on the visual
               canvas.

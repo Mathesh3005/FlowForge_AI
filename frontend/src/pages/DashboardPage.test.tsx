@@ -138,7 +138,7 @@ function defaultResponder({ path, params }: MockRequest): MockResponse {
       status: 200,
       data: statuses.map((status) => ({
         status,
-        count: status === "RUNNING" ? 1 : status === "FAILED" ? 2 : 0,
+        count: activeExecutionStatuses.includes(status) ? 1 : 0,
       })),
     };
   }
@@ -147,6 +147,12 @@ function defaultResponder({ path, params }: MockRequest): MockResponse {
   }
   return errorResponse(404);
 }
+
+const activeExecutionStatuses: ExecutionStatus[] = [
+  "PENDING",
+  "RUNNING",
+  "WAITING_FOR_APPROVAL",
+];
 
 let responder: MockResponder = defaultResponder;
 let responseDelay = 0;
@@ -248,33 +254,39 @@ describe("DashboardPage", () => {
       screen.getByRole("status", { name: "Loading Total workflows" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("status", { name: "Loading recent activity" }),
+      screen.getByRole("status", { name: "Loading workflow activity" }),
     ).toBeInTheDocument();
     await screen.findByText("Order intake");
   });
 
-  it("derives metric cards and activity from the tenant APIs", async () => {
+  it("shows tenant-scoped workflow and execution metrics with recent workflow activity", async () => {
     renderDashboard();
 
     await screen.findByText("Order intake");
-    expect(getMetric("Total workflows").getByText("7")).toBeVisible();
-    expect(getMetric("Active workflows").getByText("3")).toBeVisible();
-    expect(getMetric("Running executions").getByText("1")).toBeVisible();
-    expect(getMetric("Pending approvals").getByText("4")).toBeVisible();
-    expect(getMetric("Failed executions").getByText("2")).toBeVisible();
     expect(
-      screen.getByRole("link", { name: "Workflow run aaaaaaaa" }),
-    ).toHaveAttribute("href", `/executions?tenantId=${tenantId}`);
+      screen.getByRole("heading", { name: "Welcome back, Taylor" }),
+    ).toBeVisible();
+    expect(screen.getByText("Northwind")).toBeVisible();
+    expect(getMetric("Total workflows").getByText("7")).toBeVisible();
+    expect(getMetric("Published workflows").getByText("3")).toBeVisible();
+    expect(getMetric("Active executions").getByText("3")).toBeVisible();
+    expect(getMetric("Pending approvals").getByText("4")).toBeVisible();
     expect(
       screen.getByRole("progressbar", { name: "Running executions" }),
     ).toHaveAttribute("aria-valuenow", "33.33333333333333");
+    expect(
+      screen.getByRole("link", { name: "Order intake" }),
+    ).toHaveAttribute(
+      "href",
+      `/workflows/${workflow.id}?tenantId=${tenantId}`,
+    );
     expect(
       screen.getByRole("link", { name: "Create workflow" }),
     ).toHaveAttribute("href", `/workflows?tenantId=${tenantId}`);
     expect(screen.getByTestId("dashboard-overview-grid")).toHaveClass(
       "grid-cols-1",
       "sm:grid-cols-2",
-      "xl:grid-cols-5",
+      "xl:grid-cols-4",
     );
     expect(requests.every(({ path }) => path.includes(tenantId))).toBe(true);
     expect(
@@ -285,6 +297,9 @@ describe("DashboardPage", () => {
         ({ path, params }) =>
           path.endsWith("/workflow-instances") && params.has("status"),
       ),
+    ).toHaveLength(0);
+    expect(
+      requests.filter(({ path }) => path.endsWith("/workflow-instances")),
     ).toHaveLength(0);
   });
 
@@ -310,7 +325,10 @@ describe("DashboardPage", () => {
     renderDashboard();
 
     expect(await screen.findByText("No executions yet")).toBeVisible();
-    expect(screen.getByText("No recent activity")).toBeVisible();
+    expect(screen.getByText("No workflow activity yet")).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "Create a workflow" }),
+    ).toHaveAttribute("href", `/workflows?tenantId=${tenantId}`);
     expect(getMetric("Total workflows").getByText("0")).toBeVisible();
     expect(getMetric("Pending approvals").getByText("0")).toBeVisible();
   });
@@ -351,7 +369,7 @@ describe("DashboardPage", () => {
     renderDashboard([membership(tenantId, "Northwind", [])]);
 
     expect(requests).toHaveLength(0);
-    expect(screen.getAllByText(/does not include/)).toHaveLength(3);
+    expect(screen.getAllByText(/does not include/)).toHaveLength(2);
     expect(getMetric("Total workflows").getByText("—")).toBeVisible();
   });
 
@@ -363,7 +381,7 @@ describe("DashboardPage", () => {
     expect(await screen.findByRole("link", { name: "View executions" })).toBeVisible();
     expect(screen.queryByRole("link", { name: "Create workflow" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "View workflows" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Open approvals" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Review approvals" })).not.toBeInTheDocument();
   });
 
   it("uses the selected active membership tenant for requests", async () => {
@@ -379,5 +397,31 @@ describe("DashboardPage", () => {
     await waitFor(() => {
       expect(requests.some(({ path }) => path.includes(secondTenantId))).toBe(true);
     });
+  });
+
+  it("keeps workflow links scoped to the selected membership tenant", async () => {
+    responder = (request) => {
+      const response = defaultResponder(request);
+      if (
+        request.path.endsWith("/workflows") &&
+        request.params.get("status") === null
+      ) {
+        const workflowPage = response.data as PageResponse<WorkflowSummary>;
+        return {
+          ...response,
+          data: {
+            ...workflowPage,
+            content: [{ ...workflow, tenantId: secondTenantId }],
+          },
+        };
+      }
+      return response;
+    };
+    renderDashboard();
+
+    expect(await screen.findByRole("link", { name: "Order intake" })).toHaveAttribute(
+      "href",
+      `/workflows/${workflow.id}?tenantId=${tenantId}`,
+    );
   });
 });

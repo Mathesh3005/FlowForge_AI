@@ -89,6 +89,7 @@ describe("WorkflowFailureExplanationPanel", () => {
 
     expect(await screen.findByText("Manager approval")).toBeVisible();
     expect(screen.getAllByText("RETRY_EXHAUSTED")).toHaveLength(2);
+    await user.click(screen.getByText("View 1 attempt"));
     expect(screen.getByText("Attempt 1")).toBeVisible();
     await user.type(screen.getByLabelText("Ask a question or follow up"), "Why did it fail?");
     await user.click(screen.getByRole("button", { name: "Ask AI Assistant" }));
@@ -133,7 +134,7 @@ describe("WorkflowFailureExplanationPanel", () => {
     const user = userEvent.setup();
     renderPanel();
 
-    expect(await screen.findByText("No persisted step execution evidence is available for this failed workflow.")).toBeVisible();
+    expect(await screen.findByText("No step evidence available")).toBeVisible();
     await user.type(screen.getByLabelText("Ask a question or follow up"), "Why?");
     await user.click(screen.getByRole("button", { name: "Ask AI Assistant" }));
     expect(await screen.findByRole("alert")).toBeVisible();

@@ -9,7 +9,6 @@ import {
   Dialog,
   EmptyState,
   ErrorState,
-  LoadingState,
 } from "../components/ui";
 import {
   approvalQueryKeys,
@@ -100,11 +99,36 @@ function assignmentLabel(
 function MetadataItem({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+      <dt className="text-xs font-medium uppercase tracking-wide text-text-muted">
         {label}
       </dt>
-      <dd className="mt-1 break-all text-sm text-slate-800">{value}</dd>
+      <dd className="mt-1 break-all text-sm text-text-primary">{value}</dd>
     </div>
+  );
+}
+
+function ApprovalDetailsSkeleton() {
+  return (
+    <section aria-label="Loading approval details" className="space-y-6">
+      <div
+        aria-label="Loading approval details"
+        className="space-y-4"
+        role="status"
+      >
+        <span className="sr-only">Loading approval details…</span>
+        <div aria-hidden="true" className="h-6 w-40 animate-pulse rounded bg-surface-raised" />
+        <div aria-hidden="true" className="h-20 animate-pulse rounded-panel border border-border-subtle bg-surface" />
+      </div>
+      <div
+        aria-hidden="true"
+        className="grid gap-3 rounded-panel border border-border-subtle bg-surface-raised p-5 sm:grid-cols-2 xl:grid-cols-3"
+      >
+        {Array.from({ length: 6 }, (_, index) => (
+          <div className="h-12 animate-pulse rounded-control bg-surface" key={index} />
+        ))}
+      </div>
+      <div aria-hidden="true" className="h-48 animate-pulse rounded-panel border border-border-subtle bg-surface" />
+    </section>
   );
 }
 
@@ -123,26 +147,35 @@ function DecisionHistory({
   }
 
   return (
-    <ol className="divide-y divide-slate-100">
+    <ol className="space-y-4 border-l border-border-subtle pl-6">
       {decisions.map((decision) => (
-        <li className="space-y-2 py-4 first:pt-0 last:pb-0" key={decision.id}>
+        <li className="relative space-y-2 rounded-panel border border-border-subtle bg-surface p-4 sm:p-5" key={decision.id}>
+          <span
+            aria-hidden="true"
+            className={`absolute -left-[1.9rem] top-5 size-3 rounded-full ring-4 ring-surface ${
+              decision.decision === "APPROVED" ? "bg-green-600" : "bg-red-600"
+            }`}
+          />
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone={decision.decision === "APPROVED" ? "green" : "red"}>
+              <Badge
+                aria-label={`Decision: ${decision.decision}`}
+                tone={decision.decision === "APPROVED" ? "green" : "red"}
+              >
                 {decision.decision === "APPROVED" ? "Approved" : "Rejected"}
               </Badge>
-              <span className="text-xs text-slate-500">
+              <span className="text-xs text-text-secondary">
                 By membership {decision.decidedByMembershipId}
               </span>
             </div>
             <time
-              className="text-xs text-slate-500"
+              className="text-xs text-text-muted"
               dateTime={decision.decidedAt}
             >
               {formatDate(decision.decidedAt)}
             </time>
           </div>
-          <p className="break-words text-sm text-slate-700">
+          <p className="break-words text-sm leading-6 text-text-primary">
             {decision.comment || "No comment provided."}
           </p>
         </li>
@@ -313,7 +346,7 @@ export function ApprovalDetailsPage() {
     : "/approvals";
 
   if (taskQuery.isPending) {
-    return <LoadingState label="Loading approval details…" />;
+    return <ApprovalDetailsSkeleton />;
   }
 
   if (taskQuery.isError) {
@@ -321,7 +354,7 @@ export function ApprovalDetailsPage() {
     return (
       <div className="space-y-4">
         <Link
-          className="text-sm font-medium text-brand-700 hover:text-brand-800"
+          className="text-sm font-medium text-brand-700 hover:text-accent-primary"
           to={inboxHref}
         >
           Back to approval inbox
@@ -376,7 +409,7 @@ export function ApprovalDetailsPage() {
     <section className="space-y-6">
       <header className="space-y-4">
         <Link
-          className="text-sm font-medium text-brand-700 hover:text-brand-800"
+          className="text-sm font-medium text-brand-700 hover:text-accent-primary"
           to={inboxHref}
         >
           Back to approval inbox
@@ -384,15 +417,15 @@ export function ApprovalDetailsPage() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-3">
-              <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+              <h1 className="text-2xl font-semibold tracking-tight text-text-primary">
                 Approval details
               </h1>
-              <Badge tone={statusTone(task.status)}>
+              <Badge aria-label={`Approval status: ${statusLabels[task.status]}`} tone={statusTone(task.status)}>
                 {statusLabels[task.status]}
               </Badge>
-              {pastDue ? <Badge tone="red">Past due</Badge> : null}
+              {pastDue ? <Badge aria-label="Due date status: past due" tone="red">Past due</Badge> : null}
             </div>
-            <p className="mt-2 break-all font-mono text-sm text-slate-500">
+            <p className="mt-2 break-all font-mono text-sm text-text-secondary">
               {task.id}
             </p>
           </div>
@@ -425,7 +458,7 @@ export function ApprovalDetailsPage() {
           </p>
         ) : null}
         {task.status !== "PENDING" && task.status !== "EXPIRED" ? (
-          <p className="rounded-control border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+          <p className="rounded-control border border-border-subtle bg-surface-raised px-4 py-3 text-sm text-text-secondary">
             This task is no longer pending, so no further decision can be submitted.
           </p>
         ) : null}
@@ -438,29 +471,29 @@ export function ApprovalDetailsPage() {
 
       <section
         aria-labelledby="approval-information-heading"
-        className="rounded-panel border border-slate-200 bg-white p-5 shadow-card"
+      className="rounded-panel border border-border-subtle bg-surface-raised p-5 shadow-card sm:p-6"
       >
         <h2
-          className="text-base font-semibold text-slate-900"
+          className="text-base font-semibold text-text-primary"
           id="approval-information-heading"
         >
-          Task information
+          Approval request details
         </h2>
         <dl className="mt-5 grid grid-cols-1 gap-x-8 gap-y-5 sm:grid-cols-2 xl:grid-cols-3">
           <div className="min-w-0">
-            <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">
+            <dt className="text-xs font-medium uppercase tracking-wide text-text-muted">
               Workflow
             </dt>
             <dd className="mt-1 break-all text-sm">
               {canReadWorkflow && tenantId ? (
                 <Link
-                  className="font-mono text-brand-700 hover:text-brand-800"
+                  className="font-mono text-brand-700 hover:text-accent-primary"
                   to={workflowHref(task.workflowDefinitionId, tenantId)}
                 >
                   {task.workflowDefinitionId}
                 </Link>
               ) : (
-                <span className="font-mono text-slate-800">
+                <span className="font-mono text-text-primary">
                   {task.workflowDefinitionId}
                 </span>
               )}
@@ -473,13 +506,13 @@ export function ApprovalDetailsPage() {
             <dd className="mt-1 break-all text-sm">
               {canReadExecution && tenantId ? (
                 <Link
-                  className="font-mono text-brand-700 hover:text-brand-800"
+                  className="font-mono text-brand-700 hover:text-accent-primary"
                   to={executionHref(task.workflowInstanceId, tenantId)}
                 >
                   {task.workflowInstanceId}
                 </Link>
               ) : (
-                <span className="font-mono text-slate-800">
+                <span className="font-mono text-text-primary">
                   {task.workflowInstanceId}
                 </span>
               )}
@@ -507,11 +540,11 @@ export function ApprovalDetailsPage() {
         </dl>
       </section>
 
-      <section className="rounded-panel border border-slate-200 bg-amber-50 p-5">
-        <h2 className="text-sm font-semibold text-amber-950">
+      <section className="rounded-panel border border-border-subtle bg-surface p-5">
+        <h2 className="text-sm font-semibold text-text-primary">
           Approval context
         </h2>
-        <p className="mt-2 text-sm leading-6 text-amber-900">
+        <p className="mt-2 text-sm leading-6 text-text-secondary">
           The approval API returns workflow, execution, requester, step, and
           assignment identifiers, but no requester display name or approval-step
           context. Use the workflow execution reference above to inspect run
@@ -521,23 +554,23 @@ export function ApprovalDetailsPage() {
 
       <section
         aria-labelledby="approval-decisions-heading"
-        className="rounded-panel border border-slate-200 bg-white p-5 shadow-card"
+        className="rounded-panel border border-border-subtle bg-surface-raised p-5 shadow-card sm:p-6"
       >
         <div className="mb-4">
           <h2
-            className="text-base font-semibold text-slate-900"
+            className="text-base font-semibold text-text-primary"
             id="approval-decisions-heading"
           >
             Decision history
           </h2>
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-text-secondary">
             Recorded decisions include the deciding membership, timestamp, and optional comment.
           </p>
         </div>
         {decisionsQuery.isPending ? (
           <div
             aria-label="Loading decision history"
-            className="h-28 animate-pulse rounded-control bg-slate-100"
+            className="h-28 animate-pulse rounded-control bg-surface"
             role="status"
           />
         ) : decisionsQuery.isError ? (
@@ -573,7 +606,7 @@ export function ApprovalDetailsPage() {
         <div className="space-y-4">
           <div className="space-y-1.5">
             <label
-              className="block text-sm font-medium text-slate-700"
+              className="block text-sm font-medium text-text-primary"
               htmlFor="approval-decision-comment"
             >
               Comment (optional)
@@ -585,7 +618,7 @@ export function ApprovalDetailsPage() {
                   : "approval-decision-comment-hint"
               }
               aria-invalid={Boolean(commentError)}
-              className="min-h-28 w-full resize-y rounded-control border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-100"
+              className="min-h-28 w-full resize-y rounded-control border border-border-strong bg-surface px-3 py-2 text-sm text-text-primary shadow-sm outline-none transition-colors focus:border-accent-primary focus:ring-2 focus:ring-brand-100"
               disabled={decisionMutation.isPending}
               id="approval-decision-comment"
               maxLength={2000}
@@ -593,7 +626,7 @@ export function ApprovalDetailsPage() {
               value={comment}
             />
             <p
-              className={`text-xs ${commentError ? "text-red-600" : "text-slate-500"}`}
+              className={`text-xs ${commentError ? "text-red-600" : "text-text-muted"}`}
               id={
                 commentError
                   ? "approval-decision-comment-error"

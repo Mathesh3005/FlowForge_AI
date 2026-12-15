@@ -21,6 +21,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { AuthProvider } from "./auth-provider";
 import { authQueryKey } from "./auth-context";
 import { RequireAuth } from "./RequireAuth";
+import { ThemeProvider } from "./theme-provider";
 import { Header } from "../layout/Header";
 import { LoginPage } from "../pages/LoginPage";
 import { RegistrationPage } from "../pages/RegistrationPage";
@@ -153,22 +154,24 @@ function renderAuthApp(initialEntry: string) {
 
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <AuthProvider>
-        <MemoryRouter initialEntries={[initialEntry]}>
-          <Routes>
-            <Route path="/login" element={<LoginPage />} />
-            <Route path="/register" element={<RegistrationPage />} />
-            <Route
-              path="/"
-              element={<WorkspacePage title="Dashboard workspace" />}
-            />
-            <Route
-              path="/settings"
-              element={<WorkspacePage title="Settings workspace" />}
-            />
-          </Routes>
-        </MemoryRouter>
-      </AuthProvider>
+      <ThemeProvider>
+        <AuthProvider>
+          <MemoryRouter initialEntries={[initialEntry]}>
+            <Routes>
+              <Route path="/login" element={<LoginPage />} />
+              <Route path="/register" element={<RegistrationPage />} />
+              <Route
+                path="/"
+                element={<WorkspacePage title="Dashboard workspace" />}
+              />
+              <Route
+                path="/settings"
+                element={<WorkspacePage title="Settings workspace" />}
+              />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </ThemeProvider>
     </QueryClientProvider>,
   );
   return { ...view, queryClient };

@@ -171,7 +171,7 @@ export function WorkflowAiAssistant({
 
 function AssistantAnswer({ response }: { response: WorkflowAiAssistantResponse }) {
   return (
-    <div className="space-y-3 border-l-2 border-brand-200 pl-3">
+    <div className="space-y-3 border-l-2 border-border-subtle pl-3">
       <div>
         <p className="text-xs font-semibold uppercase tracking-wide text-brand-700">
           AI Assistant

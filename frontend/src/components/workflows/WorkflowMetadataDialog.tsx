@@ -109,13 +109,13 @@ export function WorkflowMetadataDialog({
         />
         <div className="space-y-1.5">
           <label
-            className="block text-sm font-medium text-slate-700"
+            className="block text-sm font-medium text-text-secondary"
             htmlFor="workflow-description"
           >
             Description
           </label>
           <textarea
-            className="min-h-24 w-full rounded-control border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-100 disabled:bg-slate-100"
+            className="min-h-28 w-full rounded-control border border-border-subtle bg-surface-raised px-3 py-2 text-sm text-text-primary shadow-sm outline-none transition placeholder:text-text-muted focus:border-brand-500 focus:ring-2 focus:ring-brand-100 disabled:bg-surface-hover"
             disabled={busy}
             id="workflow-description"
             maxLength={4000}
@@ -133,7 +133,7 @@ export function WorkflowMetadataDialog({
           )}
         </div>
         {mode === "create" && (
-          <p className="rounded-control bg-slate-50 px-3 py-2 text-sm text-slate-600">
+          <p className="rounded-control border border-border-subtle bg-surface-raised px-3 py-2 text-sm text-text-secondary">
             Trigger type: <span className="font-medium">MANUAL</span>
           </p>
         )}

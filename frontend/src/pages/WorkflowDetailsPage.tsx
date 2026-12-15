@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, CalendarDays, Workflow } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   Link,
@@ -84,7 +85,7 @@ function DetailSkeleton() {
   return (
     <div
       aria-label="Loading workflow details"
-      className="h-80 animate-pulse rounded-panel border border-slate-200 bg-white"
+      className="h-80 animate-pulse rounded-panel border border-border-subtle bg-surface"
       role="status"
     />
   );
@@ -183,6 +184,9 @@ export function WorkflowDetailsPage() {
 
   const selectedVersionSummary = workflow?.versions.find(
     (version) => version.id === selectedVersionId,
+  );
+  const currentPublishedVersion = workflow?.versions.find(
+    (version) => version.id === workflow.currentPublishedVersionId,
   );
   const versionQuery = useQuery({
     queryKey:
@@ -465,9 +469,14 @@ export function WorkflowDetailsPage() {
       key: "version",
       header: "Version",
       render: (version) => (
-        <span className="font-medium text-slate-900">
-          Version {version.versionNumber}
-        </span>
+        <div className="flex items-center gap-2">
+          <span className="font-medium text-text-primary">
+            Version {version.versionNumber}
+          </span>
+          {version.id === workflow?.currentPublishedVersionId && (
+            <Badge tone="blue">Current</Badge>
+          )}
+        </div>
       ),
     },
     {
@@ -481,14 +490,14 @@ export function WorkflowDetailsPage() {
       key: "trigger",
       header: "Trigger",
       render: (version) => (
-        <span className="text-slate-600">{version.triggerType}</span>
+        <span className="text-text-secondary">{version.triggerType}</span>
       ),
     },
     {
       key: "created",
       header: "Created",
       render: (version) => (
-        <time className="whitespace-nowrap text-slate-500">
+        <time className="whitespace-nowrap text-text-muted">
           {formatDate(version.createdAt)}
         </time>
       ),
@@ -497,7 +506,7 @@ export function WorkflowDetailsPage() {
       key: "published",
       header: "Published",
       render: (version) => (
-        <time className="whitespace-nowrap text-slate-500">
+        <time className="whitespace-nowrap text-text-muted">
           {formatDate(version.publishedAt)}
         </time>
       ),
@@ -544,10 +553,11 @@ export function WorkflowDetailsPage() {
     <section className="space-y-6">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <Link
-          className="text-sm font-medium text-brand-700 hover:text-brand-800"
+          className="inline-flex min-h-9 w-fit items-center gap-2 rounded-control px-2 text-sm font-medium text-brand-700 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
           to={listHref(tenantId)}
         >
-          ← Back to workflows
+          <ArrowLeft aria-hidden="true" size={16} />
+          Back to workflows
         </Link>
         {activeMemberships.length > 1 && (
           <div className="w-full sm:max-w-xs">
@@ -584,42 +594,67 @@ export function WorkflowDetailsPage() {
         />
       ) : workflow ? (
         <>
-          <header className="rounded-panel border border-slate-200 bg-white p-5 shadow-card sm:p-6">
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-              <div>
+          <header className="rounded-shell border border-border-subtle bg-surface p-5 shadow-card sm:p-7">
+            <div className="flex flex-col gap-6 xl:flex-row xl:items-start xl:justify-between">
+              <div className="min-w-0 flex-1">
+                <div className="mb-3 flex items-center gap-2 text-sm font-medium text-accent-secondary">
+                  <Workflow aria-hidden="true" size={16} />
+                  <span>Workflow overview</span>
+                </div>
                 <div className="flex flex-wrap items-center gap-3">
-                  <h2 className="text-xl font-semibold text-slate-900">
+                  <h1 className="break-words text-2xl font-semibold tracking-tight text-text-primary sm:text-3xl">
                     {workflow.name}
-                  </h2>
+                  </h1>
                   <Badge tone={workflowStatusTone(workflow.status)}>
                     {workflow.status}
                   </Badge>
                 </div>
-                <p className="mt-2 max-w-3xl text-sm text-slate-600">
+                <p className="mt-2 max-w-3xl text-sm leading-6 text-text-secondary">
                   {workflow.description || "No description provided."}
                 </p>
-                <dl className="mt-5 grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
-                  <div>
-                    <dt className="text-slate-500">Latest version</dt>
-                    <dd className="mt-1 font-medium text-slate-800">
+                <dl className="mt-6 grid grid-cols-2 gap-4 border-t border-border-subtle pt-5 text-sm sm:grid-cols-4">
+                  <div className="space-y-1">
+                    <dt className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                      Latest version
+                    </dt>
+                    <dd className="font-semibold tabular-nums text-text-primary">
                       v{workflow.latestVersionNumber}
                     </dd>
                   </div>
-                  <div>
-                    <dt className="text-slate-500">Created</dt>
-                    <dd className="mt-1 font-medium text-slate-800">
+                  <div className="space-y-1">
+                    <dt className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                      Current published
+                    </dt>
+                    <dd className="font-semibold tabular-nums text-text-primary">
+                      {currentPublishedVersion
+                        ? `v${currentPublishedVersion.versionNumber}`
+                        : "None"}
+                    </dd>
+                  </div>
+                  <div className="space-y-1">
+                    <dt className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                      Created
+                    </dt>
+                    <dd className="font-medium text-text-primary">
+                      <CalendarDays
+                        aria-hidden="true"
+                        className="mr-1 inline-block text-text-muted"
+                        size={14}
+                      />
                       {formatDate(workflow.createdAt)}
                     </dd>
                   </div>
-                  <div>
-                    <dt className="text-slate-500">Last updated</dt>
-                    <dd className="mt-1 font-medium text-slate-800">
+                  <div className="space-y-1">
+                    <dt className="text-xs font-medium uppercase tracking-wide text-text-muted">
+                      Last updated
+                    </dt>
+                    <dd className="font-medium text-text-primary">
                       {formatDate(workflow.updatedAt)}
                     </dd>
                   </div>
                 </dl>
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2 xl:max-w-sm xl:justify-end">
                 {canUpdate && workflow.status !== "ARCHIVED" && (
                   <>
                     <Button
@@ -686,16 +721,16 @@ export function WorkflowDetailsPage() {
 
           <section
             aria-labelledby="workflow-versions-title"
-            className="space-y-4"
+            className="space-y-4 rounded-panel border border-border-subtle bg-surface p-5 shadow-card sm:p-6"
           >
-            <div>
+            <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
               <h3
-                className="text-base font-semibold text-slate-900"
+                className="text-base font-semibold text-text-primary"
                 id="workflow-versions-title"
               >
-                Versions
+                Version history
               </h3>
-              <p className="mt-1 text-sm text-slate-500">
+              <p className="text-sm text-text-secondary">
                 Version definitions are editable only while they are drafts.
               </p>
             </div>
@@ -718,13 +753,13 @@ export function WorkflowDetailsPage() {
           {selectedVersionSummary && (
             <section
               aria-labelledby="selected-version-title"
-              className="space-y-4 rounded-panel border border-slate-200 bg-white p-5 shadow-card sm:p-6"
+              className="space-y-4 rounded-panel border border-border-subtle bg-surface p-5 shadow-card sm:p-6"
             >
               <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h3
-                      className="text-base font-semibold text-slate-900"
+                      className="text-base font-semibold text-text-primary"
                       id="selected-version-title"
                     >
                       Version {selectedVersionSummary.versionNumber}
@@ -735,7 +770,7 @@ export function WorkflowDetailsPage() {
                       {selectedVersionSummary.status}
                     </Badge>
                   </div>
-                  <p className="mt-1 text-sm text-slate-500">
+                  <p className="mt-1 text-sm text-text-secondary">
                     {selectedVersionSummary.triggerType} trigger · Created{" "}
                     {formatDate(selectedVersionSummary.createdAt)}
                     {selectedVersionSummary.publishedAt
@@ -1048,28 +1083,53 @@ function ConfirmationDialog({
       title={title}
     >
       {action && (
-        <div className="flex justify-end gap-3">
-          <Button
-            disabled={isPending}
-            onClick={onCancel}
-            variant="secondary"
+        <>
+          <div
+            className={`mb-5 rounded-control border px-4 py-3 text-sm ${
+              action.kind === "retire"
+                ? "border-red-200 bg-red-50 text-red-800"
+                : "border-border-subtle bg-surface-raised text-text-secondary"
+            }`}
+            role="note"
           >
-            Cancel
-          </Button>
-          <Button
-            disabled={isPending}
-            onClick={onConfirm}
-            variant={action.kind === "retire" ? "danger" : "primary"}
-          >
-            {isPending
-              ? "Working…"
-              : action.kind === "publish"
-                ? "Validate and publish"
+            <p className="font-semibold text-text-primary">
+              {action.kind === "publish"
+                ? `Version ${action.versionNumber} will be published`
                 : action.kind === "retire"
-                  ? "Retire version"
-                  : "Activate workflow"}
-          </Button>
-        </div>
+                  ? `Version ${action.versionNumber} will be retired`
+                  : "Workflow will be activated"}
+            </p>
+            <p className="mt-1">
+              {action.kind === "publish"
+                ? "The draft must pass backend validation and becomes immutable after publishing."
+                : action.kind === "retire"
+                  ? "The version becomes immutable. If it is current, it will no longer be the current published version."
+                  : "Activation is supported only when a published version is available."}
+            </p>
+          </div>
+          <div className="flex justify-end gap-3">
+            <Button
+              disabled={isPending}
+              onClick={onCancel}
+              variant="secondary"
+            >
+              Cancel
+            </Button>
+            <Button
+              disabled={isPending}
+              onClick={onConfirm}
+              variant={action.kind === "retire" ? "danger" : "primary"}
+            >
+              {isPending
+                ? "Working…"
+                : action.kind === "publish"
+                  ? "Validate and publish"
+                  : action.kind === "retire"
+                    ? "Retire version"
+                    : "Activate workflow"}
+            </Button>
+          </div>
+        </>
       )}
     </Dialog>
   );

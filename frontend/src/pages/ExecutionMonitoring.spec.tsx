@@ -23,7 +23,10 @@ import {
   executionStatuses,
   type WorkflowInstanceSummary,
 } from "../lib/dashboard-api";
-import type { WorkflowInstanceDetail } from "../lib/execution-api";
+import type {
+  WorkflowExecutionEvidence,
+  WorkflowInstanceDetail,
+} from "../lib/execution-api";
 import type { PageResponse } from "../lib/workflow-api";
 import { ExecutionDetailsPage } from "./ExecutionDetailsPage";
 import { ExecutionsPage } from "./ExecutionsPage";
@@ -89,6 +92,46 @@ const detail: WorkflowInstanceDetail = {
   contextData: { reviewStage: "finance" },
   outputData: null,
   correlationId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+};
+
+const executionEvidence: WorkflowExecutionEvidence = {
+  instanceId: executionId,
+  workflowVersionId: summary.workflowVersionId,
+  workflowVersionNumber: 4,
+  status: "RUNNING",
+  historyTruncated: false,
+  steps: [
+    {
+      evidenceId: "step-evidence-1",
+      stepKey: "validate-invoice",
+      stepName: "Validate invoice",
+      stepType: "TASK",
+      executionStatus: "RUNNING",
+      startedAt: "2025-02-02T10:15:00Z",
+      completedAt: null,
+      attemptCount: 1,
+      errorCode: null,
+      failureCategory: null,
+      retryable: null,
+      errorMessage: null,
+      attempts: [],
+    },
+  ],
+};
+
+const failedExecutionEvidence: WorkflowExecutionEvidence = {
+  ...executionEvidence,
+  status: "FAILED",
+  steps: [
+    {
+      ...executionEvidence.steps[0],
+      executionStatus: "FAILED",
+      completedAt: "2025-02-02T10:16:00Z",
+      errorCode: "INVOICE_VALIDATION_FAILED",
+      failureCategory: "APPLICATION_ERROR",
+      errorMessage: "The invoice is missing a required reference.",
+    },
+  ],
 };
 
 function page<T>(
@@ -189,6 +232,15 @@ function defaultBackend({ method, path, params }: MockRequest): MockResponse {
         status,
         count: status === "FAILED" ? 21 : status === "WAITING_FOR_APPROVAL" ? 3 : 0,
       })),
+    };
+  }
+  if (method === "GET" && path === `${instancePath}/${executionId}/steps`) {
+    return {
+      status: 200,
+      data:
+        currentDetail.status === "FAILED"
+          ? failedExecutionEvidence
+          : { ...executionEvidence, status: currentDetail.status },
     };
   }
   if (method === "GET" && path === `${instancePath}/${executionId}`) {
@@ -337,6 +389,7 @@ describe("execution monitoring", () => {
       await screen.findByRole("link", { name: `Run ${executionId.slice(0, 8)}` }),
     ).toBeVisible();
     expect(screen.getByText(workflowId)).toBeVisible();
+    expect(screen.getByText("In progress")).toBeVisible();
     expect(
       screen.getByRole("heading", { name: "Waiting for approval" }),
     ).toBeVisible();
@@ -477,35 +530,72 @@ describe("execution monitoring", () => {
 
     expect(screen.getByText("Access denied")).toBeVisible();
     expect(
-      requests.some(({ path }) =>
-        path.endsWith("/workflow-instances"),
-      ),
+      requests.some(({ path }) => path.includes("/workflow-instances")),
     ).toBe(false);
   });
 
-  it("loads details and explains that step evidence is shown for failed executions", async () => {
+  it("loads details and the tenant-scoped step execution timeline", async () => {
     renderExecutions(`/executions/${executionId}?tenantId=${tenantId}`);
 
     expect(await screen.findByRole("heading", { name: "Execution details" })).toBeVisible();
-    expect(screen.getByText(/INV-142/)).toBeVisible();
-    expect(screen.getByText(/finance/)).toBeVisible();
-    expect(
-      screen.getByText(
-        "Detailed failure evidence and the AI explanation panel are available when an execution has failed.",
-      ),
-    ).toBeVisible();
-    expect(
-      screen.queryByText(/Failure details are not included/),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Step execution timeline" })).toBeVisible();
+    expect(screen.getByText("Validate invoice")).toBeVisible();
+    expect(screen.getByLabelText("Step status: RUNNING")).toBeVisible();
     expect(
       requests.some(
         ({ method, path }) =>
           method === "GET" &&
           path ===
-            `/tenants/${tenantId}/workflow-instances/${executionId}`,
+            `/tenants/${tenantId}/workflow-instances/${executionId}/steps`,
       ),
     ).toBe(true);
-    expect(requests.some(({ method, path }) => method === "GET" && path.endsWith("/steps"))).toBe(false);
+    expect(screen.queryByText("INV-142")).not.toBeInTheDocument();
+    expect(screen.queryByText("finance")).not.toBeInTheDocument();
+  });
+
+  it("shows persisted failure reasons and evidence for failed executions", async () => {
+    currentDetail = {
+      ...detail,
+      status: "FAILED",
+      completedAt: "2025-02-02T10:16:00Z",
+    };
+    renderExecutions(`/executions/${executionId}?tenantId=${tenantId}`);
+
+    expect(await screen.findByText("The invoice is missing a required reference.")).toBeVisible();
+    expect(screen.getByText("INVOICE_VALIDATION_FAILED")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "AI failure explanation" })).toBeVisible();
+    expect(
+      requests.some(
+        ({ method, path }) =>
+          method === "GET" &&
+          path === `/tenants/${tenantId}/workflow-instances/${executionId}/steps`,
+      ),
+    ).toBe(true);
+  });
+
+  it("sanitizes step-evidence errors and supports retry", async () => {
+    let failEvidenceRequest = true;
+    backend = (request) => {
+      if (request.path.endsWith("/steps")) {
+        return failEvidenceRequest
+          ? apiError(500, "Sensitive stack trace details.")
+          : { status: 200, data: executionEvidence };
+      }
+      return defaultBackend(request);
+    };
+    const user = userEvent.setup();
+    renderExecutions(`/executions/${executionId}?tenantId=${tenantId}`);
+
+    expect(
+      await screen.findByText(
+        "The execution service is temporarily unavailable. Try again shortly.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText("Sensitive stack trace details.")).not.toBeInTheDocument();
+
+    failEvidenceRequest = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("Validate invoice")).toBeVisible();
   });
 
   it("requires cancellation permission and confirmation before cancelling", async () => {
