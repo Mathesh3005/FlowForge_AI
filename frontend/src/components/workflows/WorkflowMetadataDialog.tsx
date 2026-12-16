@@ -92,7 +92,11 @@ export function WorkflowMetadataDialog({
       open={open}
       title={title}
     >
-      <form className="space-y-4" onSubmit={(event) => void handleSubmit(event)}>
+      <form
+        className="space-y-4"
+        noValidate
+        onSubmit={(event) => void handleSubmit(event)}
+      >
         <Input
           autoFocus
           disabled={busy}

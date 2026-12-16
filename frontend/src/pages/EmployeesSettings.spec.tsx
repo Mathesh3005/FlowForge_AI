@@ -262,9 +262,9 @@ describe("EmployeesPage", () => {
     const user = userEvent.setup();
     renderEmployees();
 
-    expect(await screen.findByText("Riley Chen")).toBeVisible();
-    expect(screen.getByText("WORKFLOW_EDITOR")).toBeVisible();
-    expect(screen.getByText("Operations")).toBeVisible();
+    expect(await screen.findAllByText("Riley Chen")).toHaveLength(2);
+    expect(screen.getAllByText("WORKFLOW_EDITOR")).toHaveLength(2);
+    expect(screen.getAllByText("Operations")).toHaveLength(2);
 
     await user.type(screen.getByLabelText("Search"), "E-100");
     const filterForm = within(screen.getByRole("form", { name: "Filter employees" }));
@@ -297,10 +297,10 @@ describe("EmployeesPage", () => {
     };
     renderEmployees();
 
-    await screen.findByText("Employee no. E-100");
+    expect(await screen.findAllByText("Employee no. E-100")).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Next" }));
 
-    expect(await screen.findByText("Employee no. E-200")).toBeVisible();
+    expect(await screen.findAllByText("Employee no. E-200")).toHaveLength(2);
     expect(requests.some(
       (request) =>
         request.path.endsWith("/employees") &&
@@ -312,7 +312,7 @@ describe("EmployeesPage", () => {
   it("keeps employee membership enrichment and actions permission-filtered", async () => {
     renderEmployees([authMembership(["EMPLOYEE_READ"], tenantId)]);
 
-    expect(await screen.findByText("Details restricted")).toBeVisible();
+    expect(await screen.findAllByText("Details restricted")).toHaveLength(2);
     expect(requests.some((request) => request.path.endsWith("/memberships"))).toBe(false);
     expect(screen.queryByRole("button", { name: "Add employee" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Edit E-100" })).not.toBeInTheDocument();
@@ -342,7 +342,7 @@ describe("EmployeesPage", () => {
   it("creates an employee using only the supported request fields", async () => {
     const user = userEvent.setup();
     renderEmployees();
-    await screen.findByText("Riley Chen");
+    expect(await screen.findAllByText("Riley Chen")).toHaveLength(2);
     await user.click(screen.getByRole("button", { name: "Add employee" }));
 
     const dialog = within(screen.getByRole("dialog", { name: "Add employee" }));
@@ -351,7 +351,7 @@ describe("EmployeesPage", () => {
     await user.type(dialog.getByLabelText("Department"), "Finance");
     await user.click(dialog.getByRole("button", { name: "Create employee" }));
 
-    await screen.findByText("Employee no. E-101");
+    expect(await screen.findAllByText("Employee no. E-101")).toHaveLength(2);
     const createRequest = requests.find(
       (request) => request.method === "POST" && request.path.endsWith("/employees"),
     );
@@ -369,8 +369,9 @@ describe("EmployeesPage", () => {
   it("updates employee details without sending the immutable membership ID", async () => {
     const user = userEvent.setup();
     renderEmployees();
-    await screen.findByText("Riley Chen");
-    await user.click(screen.getByRole("button", { name: "Edit E-100" }));
+    expect(await screen.findAllByText("Riley Chen")).toHaveLength(2);
+    const employeeCard = within(screen.getByRole("article", { name: "Employee E-100" }));
+    await user.click(employeeCard.getByRole("button", { name: "Edit E-100" }));
 
     const dialog = within(screen.getByRole("dialog", { name: "Edit employee" }));
     const employeeNumberInput = dialog.getByLabelText("Employee number");
@@ -378,7 +379,7 @@ describe("EmployeesPage", () => {
     await user.type(employeeNumberInput, "E-102");
     await user.click(dialog.getByRole("button", { name: "Save changes" }));
 
-    expect(await screen.findByText("Employee no. E-102")).toBeVisible();
+    expect(await screen.findAllByText("Employee no. E-102")).toHaveLength(2);
     const updateRequest = requests.find(
       (request) => request.method === "PUT" && request.path.endsWith(`/employees/${employeeId}`),
     );
@@ -394,8 +395,9 @@ describe("EmployeesPage", () => {
   it("changes employment status only when the membership has status permission", async () => {
     const user = userEvent.setup();
     renderEmployees();
-    await screen.findByText("Riley Chen");
-    await user.click(screen.getByRole("button", { name: "Change status for E-100" }));
+    expect(await screen.findAllByText("Riley Chen")).toHaveLength(2);
+    const employeeCard = within(screen.getByRole("article", { name: "Employee E-100" }));
+    await user.click(employeeCard.getByRole("button", { name: "Change status for E-100" }));
 
     const dialog = screen.getByRole("dialog", { name: "Change employment status" });
     await user.selectOptions(within(dialog).getByLabelText("Employment status"), "INACTIVE");
@@ -403,6 +405,7 @@ describe("EmployeesPage", () => {
 
     const employeeRow = screen.getByRole("row", { name: /E-100/ });
     expect(await within(employeeRow).findByText("Inactive")).toBeVisible();
+    expect(employeeCard.getByText("Inactive")).toBeVisible();
     expect(requests.some(
       (request) =>
         request.method === "PATCH" &&

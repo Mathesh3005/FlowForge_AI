@@ -42,9 +42,13 @@ test("logs in, creates and runs a tenant workflow, and approves it against the l
 
   await page.reload();
   await page.goto(`/?tenantId=${tenantId}`);
-  await expect(page.getByText(tenantName)).toBeVisible();
+  await expect(
+    page.getByRole("banner").getByText(tenantName, { exact: true }),
+  ).toBeVisible();
   await page.goto(`/workflows?tenantId=${tenantId}`);
-  await expect(page.getByRole("heading", { name: "Workflows" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Design and manage workflows", exact: true }),
+  ).toBeVisible();
   await page.getByRole("button", { name: /create workflow/i }).click();
   const createDialog = page.getByRole("dialog");
   await createDialog.getByLabel("Workflow name").fill("Live approval workflow");

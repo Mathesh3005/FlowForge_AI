@@ -590,7 +590,135 @@ export function EmployeesPage() {
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto rounded-panel border border-border-subtle bg-surface shadow-card">
+            <div className="space-y-3 xl:hidden">
+              {employees.map((employee) => {
+                const membership = membershipDetails.get(employee.membershipId);
+                const membershipIsLoading =
+                  (canReadMemberships && membershipsQuery.isPending) ||
+                  membershipDetailsPendingIds.has(employee.membershipId);
+                const membershipIsUnavailable =
+                  (canReadMemberships && membershipsQuery.isError) ||
+                  missingMembershipQueries.some(
+                    (query, index) =>
+                      membershipIdsForLookup[index] === employee.membershipId && query.isError,
+                  );
+
+                return (
+                  <article
+                    aria-label={`Employee ${employee.employeeNumber}`}
+                    className="rounded-panel border border-border-subtle bg-surface p-4 shadow-card"
+                    key={employee.id}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="break-words font-medium text-text-primary">
+                          {membership?.displayName || `Employee ${employee.employeeNumber}`}
+                        </p>
+                        <p className="mt-1 break-all text-xs text-text-muted">
+                          {membership?.email || "Membership email unavailable"}
+                        </p>
+                        <p className="mt-1 text-xs text-text-muted">
+                          Employee no. {employee.employeeNumber}
+                        </p>
+                      </div>
+                      <Badge tone={statusTone(employee.employmentStatus)}>
+                        {statusLabel(employee.employmentStatus)}
+                      </Badge>
+                    </div>
+
+                    <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-border-subtle pt-4 text-sm">
+                      <div className="min-w-0">
+                        <dt className="text-xs font-medium text-text-muted">Department</dt>
+                        <dd className="mt-1 break-words text-text-primary">
+                          {employee.department || "—"}
+                        </dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-xs font-medium text-text-muted">Job title</dt>
+                        <dd className="mt-1 break-words text-text-primary">
+                          {employee.jobTitle || "—"}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-medium text-text-muted">Start date</dt>
+                        <dd className="mt-1 text-text-primary">{formatDate(employee.startDate)}</dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="text-xs font-medium text-text-muted">Manager</dt>
+                        <dd className="mt-1 break-all font-mono text-xs text-text-secondary">
+                          {employee.managerEmployeeId || "—"}
+                        </dd>
+                      </div>
+                      <div className="col-span-2 min-w-0">
+                        <dt className="text-xs font-medium text-text-muted">Workspace membership</dt>
+                        <dd className="mt-1 break-all font-mono text-xs text-text-secondary">
+                          {employee.membershipId}
+                        </dd>
+                      </div>
+                    </dl>
+
+                    <div className="mt-4 border-t border-border-subtle pt-4">
+                      <p className="text-xs font-medium text-text-muted">Membership access</p>
+                      {membership ? (
+                        <div className="mt-2 space-y-2">
+                          <Badge tone={membership.status === "ACTIVE" ? "green" : "neutral"}>
+                            {statusLabel(membership.status)}
+                          </Badge>
+                          <div className="flex flex-wrap gap-1">
+                            {membership.roles.length > 0 ? (
+                              membership.roles.map((role) => (
+                                <Badge className="max-w-full break-all" key={role} tone="neutral">
+                                  {role}
+                                </Badge>
+                              ))
+                            ) : (
+                              <span className="text-xs text-text-muted">No roles assigned</span>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="mt-2 text-xs text-text-muted">
+                          {membershipIsLoading
+                            ? "Loading membership…"
+                            : membershipIsUnavailable
+                              ? "Membership details unavailable"
+                              : canReadMemberships
+                                ? "No membership details returned"
+                                : "Details restricted"}
+                        </p>
+                      )}
+                    </div>
+
+                    {(canUpdate || canManageStatus) && (
+                      <div className="mt-4 flex flex-wrap gap-2 border-t border-border-subtle pt-4">
+                        {canUpdate && (
+                          <Button
+                            aria-label={`Edit ${employee.employeeNumber}`}
+                            onClick={() => openEditDialog(employee)}
+                            size="sm"
+                            variant="secondary"
+                          >
+                            Edit
+                          </Button>
+                        )}
+                        {canManageStatus && (
+                          <Button
+                            aria-label={`Change status for ${employee.employeeNumber}`}
+                            onClick={() => openStatusDialog(employee)}
+                            size="sm"
+                            variant="ghost"
+                          >
+                            Status
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+
+            <div className="hidden overflow-x-auto rounded-panel border border-border-subtle bg-surface shadow-card xl:block">
               <table className="min-w-[900px] divide-y divide-border-subtle text-left text-sm">
                 <thead className="bg-surface-raised text-xs font-semibold uppercase tracking-wide text-text-muted">
                   <tr>
