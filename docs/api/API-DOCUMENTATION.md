@@ -2,17 +2,20 @@
 
 This document describes only endpoints present in the backend and is the source of truth for current routes. `FlowForge_AI_API_Contract_v1.0.md` is a broader design contract and includes planned behavior that may not be implemented.
 
-JSON requests use `Content-Type: application/json`. All unsafe methods require CSRF; obtain a token from `GET /api/v1/auth/csrf` and send it using the returned header name. All tenant APIs require the authenticated session and take tenant IDs in the route; every service/repository operation scopes reads and authorization by that tenant.
+JSON requests use `Content-Type: application/json`. All unsafe methods require CSRF; obtain a token from `GET /api/v1/auth/csrf` and send it using the returned header name. Tenant routes require an authenticated session and are scoped to the `tenantId` in the path. Endpoint-specific permission requirements are shown below; tenant services enforce active membership and tenant-scoped access. A user cannot use another tenant ID to access that tenant's records.
 
 | Method and path | Access | Behavior |
 |---|---|---|
 | `GET /api/v1/auth/csrf` | Public | Returns `headerName` and a CSRF `token`. |
 | `POST /api/v1/auth/register` | Public + CSRF | Requires registration enabled; accepts `displayName`, `email`, `password`; returns 201 with `userId`, normalized `email`, `status`. |
 | `POST /api/v1/auth/login` | Public + CSRF | Accepts `email`, `password`; returns 200 current-user DTO and persists session authentication. Invalid credentials return generic 401. |
+| `POST /api/v1/auth/verify-email` | Public + CSRF | Accepts a verification `token`; returns 204 when accepted. |
+| `POST /api/v1/auth/resend-verification` | Public + CSRF | Accepts an `email`; returns 202 Accepted. |
 | `POST /api/v1/auth/logout` | Authenticated + CSRF | Invalidates the current security context/session; returns 204. |
 | `GET /api/v1/auth/me` | Authenticated | Returns `id`, `displayName`, `email`, and membership summaries with tenant, status, role codes, and active-membership permission codes. |
+| `GET /api/v1/auth/me/memberships?page=0&size=50` | Authenticated | Returns the current user's paginated membership summaries. |
 
-Registration validates nonblank name/email/password, email shape and maximum length 320, display name maximum 160, and password minimum 12 characters. Service validation also caps BCrypt input at 72 UTF-8 bytes. Registration is disabled by default; configure `FLOWFORGE_REGISTRATION_ENABLED=true` to opt in.
+Registration validates nonblank name/email/password, email shape and maximum length 320, display name maximum 160, and password minimum 12 characters. Service validation also caps BCrypt input at 72 UTF-8 bytes. Registration is disabled by default; configure `FLOWFORGE_REGISTRATION_ENABLED=true` to opt in. Login throttling is enforced by the login handler; invalid credentials and email/source pair blocks retain a generic 401 response, while an exceeded source request limit returns 429 `LOGIN_RATE_LIMITED`.
 
 ## Tenant and Membership APIs
 
@@ -38,7 +41,7 @@ Registration validates nonblank name/email/password, email shape and maximum len
 | `GET /api/v1/tenants/{tenantId}/roles` | Lists tenant roles; requires `ROLE_READ`. |
 | `GET /api/v1/tenants/{tenantId}/permissions` | Lists implemented permission catalog; requires `ROLE_READ`. |
 | `POST /api/v1/tenants/{tenantId}/roles` | Creates a role with permissions actor holds; requires `ROLE_MANAGE`; returns 201. |
-| `PUT /api/v1/tenants/{tenantId}/roles/{roleId}/permissions` | Replaces a role’s permissions, limited to actor-held permissions. |
+| `PUT /api/v1/tenants/{tenantId}/roles/{roleId}/permissions` | Replaces a role’s permissions; requires `ROLE_MANAGE` and is limited to actor-held permissions. |
 | `POST /api/v1/tenants/{tenantId}/memberships/{membershipId}/roles` | Assigns a role scoped to the same tenant; requires `ROLE_MANAGE`. |
 | `DELETE /api/v1/tenants/{tenantId}/memberships/{membershipId}/roles/{roleId}` | Removes a membership role; protects the last active tenant admin; returns 204. |
 
@@ -70,6 +73,7 @@ Base path: `/api/v1/tenants/{tenantId}/workflows`. All routes require an authent
 | `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/archive` | `WORKFLOW_UPDATE` | Archives workflow metadata. |
 | `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions` | `WORKFLOW_UPDATE` | Creates a draft, optionally copying `sourceVersionId`; returns 201. |
 | `GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions` | `WORKFLOW_READ` | Returns version history newest first. |
+| `GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/page?page=0&size=50` | `WORKFLOW_READ` | Returns paginated version history. |
 | `GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}` | `WORKFLOW_READ` | Returns version metadata, input schema, steps, and transitions. |
 | `PUT /api/v1/tenants/{tenantId}/workflows/{workflowId}/versions/{versionId}/definition` | `WORKFLOW_UPDATE` | Replaces a draft version's trigger, input schema, metadata, steps, and transitions. |
 | `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/ai-drafts` | `WORKFLOW_UPDATE` | Calls the configured internal AI service, validates the candidate, creates a new draft version without overwriting existing versions, and returns `WorkflowVersionResponse` with 201. |
@@ -94,13 +98,27 @@ Spring strictly parses one bounded JSON definition, rejects duplicate keys, unkn
 
 | Status | Meaning |
 |---:|---|
-| `401` / `403` | Existing session authentication or `WORKFLOW_UPDATE` authorization failure. |
+| `401` | Missing or invalid session authentication. |
+| `403` | Missing/invalid CSRF token or `WORKFLOW_UPDATE` authorization failure. |
 | `404` | Workflow/tenant resource is missing or hidden across tenants; requested role code is not available in the tenant. |
 | `409` | Workflow eligibility or version state changed before commit. |
-| `429` | Configured Gemini provider rate limit or quota; no retry is attempted. |
+| `429` | Spring per-user/per-tenant request or concurrency quota (`AI_REQUEST_LIMIT_EXCEEDED`) or upstream provider rate limit (`AI_RATE_LIMITED`); quota admission occurs before FastAPI, and provider calls are not retried. |
 | `502` | AI service/provider failure, malformed or unsupported candidate, or oversized response; details are sanitized. |
-| `503` | Internal AI service configuration/authentication is unavailable. |
+| `503` | External AI processing is disabled (`AI_DATA_PROCESSING_DISABLED`), the internal AI service is unconfigured/unavailable, or its workflow route is not ready for the selected provider. |
 | `504` | Internal AI service request timed out. |
+
+## Workflow analytics and AI APIs
+
+These tenant-scoped endpoints require an authenticated session and active membership in `{tenantId}`. The listed permission is checked for that tenant; all `POST` requests also require CSRF. All four workflow-specific AI `POST` routes (including `ai-drafts` above) pass through Spring's per-user/per-tenant request and concurrency admission; quota rejections return 429 `AI_REQUEST_LIMIT_EXCEEDED`. Defaults allow 20 requests per user and 100 per tenant per 60-second window, with at most 2 concurrent requests per user and 10 per tenant. A request slot is consumed at admission before FastAPI and is not refunded on downstream failure; the concurrency lease is released when the call ends or expires after 360 seconds. The analytics `GET` does not use this AI quota. Upstream provider rate limits return 429 `AI_RATE_LIMITED`; provider calls are not retried.
+
+| Method and path | Permission | Behavior |
+|---|---|---|
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/ai-assistant/messages` | `WORKFLOW_READ` | Sends a workflow question to the configured AI service; returns 200 with an assistant response. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/ai-optimization` | `WORKFLOW_RUN_READ` | Requests workflow optimization analysis; returns 200 with its response. |
+| `POST /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/ai-failure-explanation` | `WORKFLOW_RUN_READ` | Requests an explanation for a failed workflow instance; returns 200, while a non-failed instance returns 409 `WORKFLOW_INSTANCE_NOT_FAILED`. |
+| `GET /api/v1/tenants/{tenantId}/workflows/{workflowId}/analytics?from=&to=&versionId=&page=0&size=20` | `WORKFLOW_RUN_READ` | Returns 200 with analytics for the tenant workflow, optionally filtered by time range and version, with pagination. |
+
+All four workflow-specific AI `POST` routes accept an optional `X-Correlation-ID`; the backend normalizes it and returns the normalized ID in the response header. External AI processing requires `FLOWFORGE_AI_DATA_PROCESSING_ENABLED=true` and is disabled by default; each AI call checks this gate and returns 503 `AI_DATA_PROCESSING_DISABLED` when disabled. When enabled, Spring sanitizes prompt/question text and filters workflow, failure, and analytics context before sending it to FastAPI; this removes recognized secrets and sensitive fields but is not guaranteed anonymization. Browser session credentials and tenant IDs are not forwarded to the AI service.
 
 ## Workflow Runtime APIs
 
@@ -113,6 +131,7 @@ All runtime routes require an authenticated session, an active tenant membership
 | `GET /api/v1/tenants/{tenantId}/workflow-instances/status-counts` | `WORKFLOW_RUN_READ` | Returns counts for every workflow-instance status in the selected tenant, including zero-count statuses, using one grouped query. |
 | `GET /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}` | `WORKFLOW_RUN_READ` | Returns instance state plus input, current context, and output data. |
 | `POST /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/cancel` | `WORKFLOW_RUN_CANCEL` | Cancels an active instance and pending approvals; returns the updated instance. Repeated or terminal cancellation returns 409. |
+| `GET /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/steps` | `WORKFLOW_RUN_READ` | Returns bounded step-execution and attempt evidence, including sanitized failure information; response indicates whether results were truncated. |
 | `GET /api/v1/tenants/{tenantId}/approval-tasks?page=0&size=20` | `APPROVAL_TASK_READ` | Paginated pending inbox for tasks directly assigned to the caller's active membership or assigned to one of their tenant roles; size is 1–100. |
 | `GET /api/v1/tenants/{tenantId}/approval-tasks/{taskId}` | `APPROVAL_TASK_READ` | Reads a task only when the caller's active membership matches its assignment. |
 | `GET /api/v1/tenants/{tenantId}/approval-tasks/{taskId}/decisions` | `APPROVAL_TASK_READ` | Returns the task's decision history; caller must match the assignment. |
@@ -120,6 +139,14 @@ All runtime routes require an authenticated session, an active tenant membership
 
 Approval role assignment is resolved within the workflow tenant; requester-manager assignment requires an active requester employee, active manager employee, and active manager membership. Decisions require both the relevant permission and assignment, and self-approval is denied unless explicitly enabled in the published workflow. Cancellation also cancels pending approval tasks and closes any active step attempt. Whitespace-only decision comments are stored as absent.
 
-The runtime persists step executions and per-attempt results/statuses, but there is currently no API for reading step-execution or attempt history; the approval decision-history route is separate. `WORKFLOW_RUN_READ` grants access to the full input, context, and output values, so tenants must limit this permission when runs can contain sensitive data. Workflow execution and approval APIs are implemented; notifications, audit-event, and document APIs are not implemented.
+Step and attempt evidence is available through the `/workflow-instances/{instanceId}/steps` route above; it is bounded to at most 100 step executions, 10 attempts per step, and 1,000 total attempts, and reports truncation. Approval decision history is a separate route. `WORKFLOW_RUN_READ` grants access to full workflow input, context, output, and execution evidence, so tenants must limit this permission when run data may be sensitive.
 
-Errors use centralized JSON structures. Validation failures return 400 with `VALIDATION_ERROR` and field errors; disabled registration returns 403 `REGISTRATION_DISABLED`; duplicate registration conflicts use a generic 409; invalid login returns generic 401 `INVALID_CREDENTIALS`; missing authentication returns 401 `UNAUTHORIZED`; denied method authorization returns structured 403.
+## Audit events
+
+| Method and path | Permission | Behavior |
+|---|---|---|
+| `GET /api/v1/tenants/{tenantId}/audit-events?page=0&size=50` | `AUDIT_READ` | Returns a tenant-scoped page of audit events ordered newest first; page is non-negative and size is 1–100. |
+
+This is a read-only API. Audit event writes are performed by backend business/authentication flows; the API exposes no mutation or purge endpoint. Tenant administrators and auditors are assigned `AUDIT_READ` by the current role-permission seed. Notifications and document-management APIs are not implemented.
+
+Errors use centralized JSON structures. Validation failures return 400 with `VALIDATION_ERROR` and field errors; invalid, expired, or consumed verification tokens return 400 `INVALID_VERIFICATION_TOKEN`; disabled registration returns 403 `REGISTRATION_DISABLED`; duplicate registration conflicts use a generic 409; invalid login returns generic 401 `INVALID_CREDENTIALS`; source-level login throttling returns 429 `LOGIN_RATE_LIMITED`; missing authentication returns 401 `UNAUTHORIZED`; CSRF or method authorization failures return structured 403.

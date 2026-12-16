@@ -38,9 +38,9 @@ Use the configured local admin username/database if changed. This command is a l
 
 ## PostgreSQL role boundaries
 
-`flowforge_db_owner` is a non-login role that owns the database. `flowforge_migrator` remains a login role and owns the `public` application schema and its objects; it can connect and create or alter objects in that schema, but does not have database-level `CREATE`. `flowforge_app` is the runtime login and must not access `flyway_schema_history`; `audit_logs` is limited to `SELECT` and `INSERT` so the append-only trigger remains the enforcement layer for audit rows.
+`flowforge_db_owner` is a non-login role that owns the database. `flowforge_migrator` is the separate login used by the migration job; it owns the `public` schema and the application objects created by Flyway, can connect, and can create or alter objects in that schema, but does not have database-level `CREATE`. The role setup grants `flowforge_app` schema `USAGE` and configures default privileges for objects created by `flowforge_migrator` in `public`: `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on ordinary tables, and `USAGE`, `SELECT`, and `UPDATE` on sequences. `flowforge_app` is the restricted runtime login, not an owner or migration role.
 
-The `db/migration/afterMigrate.sql` callback reapplies the `flyway_schema_history` and `audit_logs` table-specific grants after each successful Flyway migration. It skips those statements when `flowforge_app` is absent, as in isolated integration-test databases. Default privileges still grant normal application DML on other new tables and sequences; the callback only narrows the two named tables.
+The `db/migration/afterMigrate.sql` callback revokes all `flowforge_app` privileges on `flyway_schema_history` and `audit_logs`, then grants only `SELECT` and `INSERT` on `audit_logs`. It skips those statements when `flowforge_app` is absent, as in isolated integration-test databases. These table-specific restrictions override the ordinary default DML grants. Migration V15 also installs database triggers rejecting `UPDATE`, `DELETE`, and `TRUNCATE` on `audit_logs`; the runtime grants and trigger provide separate protections.
 
 Run these read-only checks against the target database after provisioning or a migration job:
 
@@ -64,13 +64,9 @@ WHERE n.nspname = 'public' AND c.relname IN ('flyway_schema_history', 'audit_log
 ORDER BY c.relname;
 ```
 
-Expected: database owner `flowforge_db_owner`; migrator `CONNECT=true`, database `CREATE=false`, and `public` schema `CREATE=true`; the app has no privileges on Flyway history and only `SELECT`/`INSERT` on audit logs. If a rollback of this policy is approved, restore database ownership and table grants explicitly, and remove the callback so a later migration does not reapply the restrictions:
+Expected: database owner `flowforge_db_owner`; `public` schema and Flyway-created application objects owned by `flowforge_migrator`; migrator `CONNECT=true`, database `CREATE=false`, and schema `CREATE=true`; the app has no privileges on Flyway history and only `SELECT`/`INSERT` on audit logs. The audit table's database trigger rejects mutation even if a future grant is accidentally broadened.
 
-```sql
-ALTER DATABASE flowforge_ai OWNER TO flowforge_migrator;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.flyway_schema_history TO flowforge_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.audit_logs TO flowforge_app;
-```
+This is a security boundary, not a reversible convenience setting. Never grant the runtime role access to `flyway_schema_history`, `UPDATE`/`DELETE`/`TRUNCATE` on `audit_logs`, ownership, DDL, or trigger-management privileges; do not remove the callback or audit triggers to make a rollback easier. Database recovery is a restore to an isolated target followed by an explicit release/data decision, not a privilege rollback. If a grant or owner is found to have drifted, stop and use a reviewed forward-only repair that preserves these restrictions.
 
 ## Verification and migration failure
 

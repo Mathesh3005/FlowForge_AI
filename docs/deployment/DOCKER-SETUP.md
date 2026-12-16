@@ -2,7 +2,19 @@
 
 ## What is provided
 
-`compose.yaml` is for local development and deployment verification only; it is deliberately not a production manifest. Its services are PostgreSQL, a one-shot Flyway migrator, Spring Boot, FastAPI, and the React static frontend. Only Nginx is published, bound to loopback by default (`127.0.0.1:8088`). PostgreSQL uses a named persistent volume and is not host-published. FastAPI and Spring are on the internal network only. The frontend routes `/api/` to Spring on the same origin.
+`compose.yaml` is for local development and deployment verification only; it is deliberately not a production manifest. Its services are PostgreSQL, a one-shot Flyway migrator, Spring Boot, FastAPI, and the React static frontend. Only Nginx is published, bound to loopback by default (`127.0.0.1:8088`). PostgreSQL uses a named persistent volume and is not host-published. Spring Boot has no host-published port and joins `frontend-api`, `database`, and `backend-ai`; because `frontend-api` is a regular bridge network, the backend has outbound connectivity through it and is not internal-network-only. FastAPI is not host-published and joins only the internal `backend-ai` network. The frontend joins only `frontend-api` and routes `/api/` to Spring on the same origin.
+
+### Compose network membership
+
+| Service | Compose networks |
+|---|---|
+| `frontend` | `frontend-api` |
+| `backend` | `frontend-api`, `database`, `backend-ai` |
+| `postgres` | `database` |
+| `migrate` | `database` |
+| `ai-service` | `backend-ai` |
+
+`database` and `backend-ai` are internal networks. Thus the frontend has no direct shared-network path to PostgreSQL or AI, and PostgreSQL and AI do not share a network. The backend can reach PostgreSQL and AI through their dedicated networks. The AI service has no external egress on this Compose topology; Compose defaults it to the mock provider. The frontend is the only host-published service; backend, PostgreSQL, and AI have no host port mappings.
 
 The Compose stack defaults FastAPI to the local deterministic mock provider, external AI processing and workflow dispatch are disabled in Spring, and registration is disabled. Local database TLS is disabled by design. Do not turn this configuration into a production deployment by merely changing `.env` values.
 

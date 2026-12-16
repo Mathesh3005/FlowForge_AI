@@ -21,7 +21,21 @@ The React client is configured for same-origin API paths. The local Nginx config
 
 ## Local Compose boundary
 
-`private` is an `internal: true` Docker network for PostgreSQL, migrator, backend, and AI. Frontend also joins the `entrypoint` bridge and is the only service with a host port, bound to `127.0.0.1:${FRONTEND_PORT:-8088}`. PostgreSQL, backend, and AI have no published ports. The local stack uses HTTP on that host-loopback endpoint and does not provide public TLS. Do not bind it to `0.0.0.0` or expose it via port forwarding.
+The current Compose file defines three networks and uses these memberships:
+
+| Service | Networks |
+|---|---|
+| `frontend` | `frontend-api` |
+| `backend` | `frontend-api`, `database`, `backend-ai` |
+| `postgres` | `database` |
+| `migrate` | `database` |
+| `ai-service` | `backend-ai` |
+
+`database` and `backend-ai` are `internal: true`; `frontend-api` is a regular bridge network. The frontend and PostgreSQL do not share a network, the frontend and AI service do not share a network, and PostgreSQL and AI do not share a network. The backend shares only the intended service paths: frontend/API, database, and backend/AI. The migrator is attached only to `database` for its next execution.
+
+Because `frontend-api` is not internal and the backend is attached to it, the backend has outbound network connectivity through that bridge; it is not internal-network-only. This egress is separate from host port publication. The frontend is the only service with a host port, bound to `127.0.0.1:${FRONTEND_PORT:-8088}`. Backend, PostgreSQL, and AI ports are not published to the host. The local stack uses HTTP on the host-loopback frontend endpoint and does not provide public TLS. Do not bind it to `0.0.0.0` or expose it via port forwarding.
+
+The AI service is attached only to the internal `backend-ai` network, so it has no external-provider egress in this Compose topology. The configured Compose default is the local mock provider; Gemini/OpenAI calls cannot reach their remote APIs unless a separately reviewed egress design changes that isolation.
 
 Nginx overwrites `X-Forwarded-For` with the peer address it sees and sets its own host/proto values. This is safe for the direct local path but is not sufficient configuration for a separate public TLS-terminating proxy placed in front of it. Production proxying must establish a clear trust boundary and preserve the original HTTPS scheme only from a configured, trusted edge.
 

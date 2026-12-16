@@ -1,8 +1,8 @@
 # FlowForge AI Service
 
-The AI service is an independent Python service for provider orchestration. It does not authenticate end users, identify tenants, authorize workflow actions, access PostgreSQL, or publish or execute workflows. Spring Boot remains the authority for user sessions, tenant membership, RBAC, workflow validation, publishing, execution, and approvals.
+The AI service is an internal Python service for provider orchestration. It does not authenticate end users, identify tenants, authorize workflow actions, access PostgreSQL, or persist/publish/execute workflows. Spring Boot remains authoritative for sessions, tenant membership, permissions, workflow validation and persistence, execution, and approvals; its implemented workflow AI routes enforce those controls before calling FastAPI.
 
-The service provides an internal, authenticated natural-language workflow-definition candidate operation. It does not authorize users or tenants, persist drafts, publish or execute workflows, optimize workflows, or analyze executions; Spring Boot remains authoritative for those operations.
+The service provides authenticated internal operations for workflow-definition candidates, workflow assistance, failure explanations, and optimization analysis, as well as generic text generation. It returns provider output; Spring Boot decides whether and how to validate or use it. It does not itself persist drafts, publish or execute workflows, or make workflow decisions.
 
 ## Architecture
 
@@ -11,8 +11,14 @@ The service provides an internal, authenticated natural-language workflow-defini
 - Pydantic Settings for environment-based configuration.
 - The official Google Gen AI Python SDK with the Gemini Developer API as the default provider; OpenAI remains an optional, explicit opt-in. Providers implement the existing `LLMProvider` interface.
 - Uvicorn for local serving; pytest and HTTPX for tests.
-- `app/api/routes/health.py` exposes liveness and readiness. Internal text and workflow-generation routes require a separate service credential.
+- `app/api/routes/health.py` exposes liveness and readiness. Every route under `/internal/v1` requires the shared service credential; health routes remain separate.
 - The service has no database connection and no authority to make workflow decisions.
+
+## Docker Compose setup
+
+The repository-root `compose.yaml` builds `ai-service` from `ai-service/Dockerfile`. The multi-stage image uses Python 3.12.12, runs as a non-root user, exposes container port `8001`, and checks readiness at `/health/ready`. Compose does not publish that port to the host; Spring Boot reaches the service at `http://ai-service:8001` on `backend-ai`.
+
+In Compose, `ai-service` joins only the `backend-ai` network, which is marked `internal: true`; Spring Boot also joins that network. The AI container therefore has no outbound provider egress in this topology. Compose sets `AI_PROVIDER` to `mock` by default, so the local deterministic provider works; Gemini/OpenAI calls cannot reach their remote APIs on the isolated Compose network. Do not infer the standalone Python default (`gemini`) from the Compose override.
 
 ## Set up
 
@@ -52,6 +58,8 @@ Copy `.env.example` to `.env` and set values locally (PowerShell: `Copy-Item .en
 | `OPENAI_TIMEOUT_SECONDS` | No | `30`; used only with explicit OpenAI opt-in |
 | `AI_SERVICE_SHARED_SECRET` | Yes | At least 32 characters; used only for service-to-service authentication |
 | `LOG_LEVEL` | No | `INFO`; allowed values: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
+
+The standalone settings default `AI_PROVIDER` to `gemini`; the repository Compose configuration explicitly overrides it with `mock`.
 
 The service can start without the selected provider key or service secret in configuration-validation mode: `/health/live` remains available, `/health/ready` returns `503`, and no LLM call is made. Readiness reports only a status and never returns configuration details. A placeholder or short shared secret is not considered configured. The default `AI_PROVIDER=gemini` does not fall back to OpenAI if Gemini is unavailable or unconfigured.
 
@@ -127,17 +135,22 @@ Response:
 
 The response is the definition object itself with exactly `triggerType`, `inputSchema`, `definitionMetadata`, `steps`, and `transitions`. The operation requests Gemini JSON structured output and rejects oversized, malformed, duplicate-key, unknown-field, or unsupported candidates with a sanitized `502 PROVIDER_INVALID_RESPONSE`. Request `prompt` is limited to 20,000 characters, the optional role code to 100 characters, and the generated JSON response to 256 KiB (the generation uses an 8,192-token output cap). No role code means the model cannot produce `ROLE` approvals. The only task operation is setting one scalar context value.
 
-FastAPI treats the prompt as untrusted workflow requirements and does not receive session cookies, tenant IDs, database access, or workflow IDs. It returns an unpersisted candidate only: Spring Boot must still perform strict canonical DTO binding, tenant authorization, role verification, graph/input validation, and atomic new-draft persistence. Generated prompt content is sent to the configured Gemini Developer API; send only content users intend to share, and never submit confidential or personal data under the free tier. The workflow operation is unavailable when OpenAI is explicitly selected; there is no provider or model fallback.
+FastAPI treats the prompt as untrusted workflow requirements and does not receive session cookies, tenant IDs, database access, or workflow IDs. It returns an unpersisted candidate only: Spring Boot must still perform strict canonical DTO binding, tenant authorization, role verification, graph/input validation, and atomic new-draft persistence. When Gemini is selected, generated prompt content is sent to the configured Gemini Developer API; send only content users intend to share, and never submit confidential or personal data under the free tier. The workflow-generation, assistant, failure-explanation, and optimization routes are available only with a configured Gemini provider or the development `mock` provider. Selecting OpenAI leaves all four FastAPI workflow services unavailable (`503 SERVICE_NOT_READY`), though generic text generation can still use OpenAI. No workflow provider or model fallback is provided.
 
-## Spring Boot integration contract (proposed)
+## Spring Boot integration (implemented)
 
-The existing backend documentation (`docs/api/API-DOCUMENTATION.md`) describes session-authenticated, CSRF-protected `/api/v1` routes and tenant-scoped service authorization. It does not currently define an AI endpoint; the following is a proposed private integration only and does not change the backend.
+The backend's `WorkflowAiServiceClient` calls the private authenticated FastAPI routes below. Public backend API routes require a session, active membership in the path tenant, the listed permission, and CSRF for `POST` requests; Spring also applies per-user/per-tenant AI request and concurrency quotas before calling FastAPI.
 
-1. Spring Boot authenticates the user, resolves and verifies tenant membership, checks the required permission, and applies its own request policy before making an AI call.
-2. Spring Boot calls the private FastAPI base URL, for example `http://ai-service:8001` inside a private deployment network or `http://127.0.0.1:8001` locally. This service currently has no Docker configuration.
-3. Use `POST /internal/v1/text/generate` with JSON `{"prompt":"...","system_prompt":"..."}` for generic text, or `POST /internal/v1/workflows/generate` with JSON `{"prompt":"...","approvalRoleCode":"..."}` for a workflow-definition candidate. The workflow operation's role code must already have been authorized by Spring for the target tenant.
-4. Send `Authorization: Bearer <AI_SERVICE_SHARED_SECRET>` and a UUID `X-Correlation-ID`. Do not forward browser session cookies, user bearer/session credentials, or OpenAI credentials. The FastAPI service validates only the service credential; it does not repeat Spring's user/tenant authorization.
-5. FastAPI returns `{ "text": "...", "model": "..." }` or a sanitized problem response containing `type`, `title`, `status`, `code`, `detail`, `instance`, and `correlationId` (with optional `fieldErrors`). It echoes the valid correlation ID in the response header; malformed or missing IDs are replaced with a generated UUID.
+| Spring Boot route | Spring permission | Internal FastAPI route | Operation |
+|---|---|---|---|
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/ai-drafts` | `WORKFLOW_UPDATE` | `POST /internal/v1/workflows/generate` | Returns a workflow-definition candidate; Spring validates it and persists a new draft version. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/ai-assistant/messages` | `WORKFLOW_READ` | `POST /internal/v1/workflows/assistant` | Answers a question using the backend-selected workflow context. |
+| `POST /api/v1/tenants/{tenantId}/workflow-instances/{instanceId}/ai-failure-explanation` | `WORKFLOW_RUN_READ` | `POST /internal/v1/workflows/failure-explanation` | Explains a failed execution using backend-selected failure evidence. |
+| `POST /api/v1/tenants/{tenantId}/workflows/{workflowId}/ai-optimization` | `WORKFLOW_RUN_READ` | `POST /internal/v1/workflows/optimization` | Analyzes the workflow using backend-selected analytics context. |
+
+The separate `POST /internal/v1/text/generate` operation is available to an authenticated internal caller, but the current Spring `WorkflowAiServiceClient` uses the workflow-specific routes in the table rather than this generic operation. Spring sends `Authorization: Bearer <AI_SERVICE_SHARED_SECRET>` and a normalized `X-Correlation-ID`; it does not forward browser cookies, session credentials, tenant IDs, or provider API keys. FastAPI authenticates only the shared service credential and has no end-user or tenant authorization context.
+
+For generation, the optional role code is resolved and authorized by Spring for the target tenant before it is sent. For the other operations, Spring constructs and filters the relevant workflow/analytics/failure context before the call. The candidate from workflow generation remains unpersisted until Spring performs its own strict binding and validation and saves a new draft; generation does not publish or execute a workflow. See [API-DOCUMENTATION.md](../docs/api/API-DOCUMENTATION.md) for user-facing routes and permissions.
 
 The Gemini SDK is configured for one attempt (no automatic retry), and the service also enforces `GEMINI_TIMEOUT_SECONDS` around the asynchronous provider call. With the default timeout of 30 seconds, configure the Spring Boot HTTP-client timeout to at least 35–40 seconds to leave room for service and network overhead. For another provider timeout value, set the caller deadline to that value plus an explicit service/network margin, and ensure the end-to-end request deadline is longer. Explicitly selecting OpenAI uses its separate configured timeout and also disables retries.
 
@@ -168,10 +181,9 @@ Tests inject fake providers and mocked Gemini/OpenAI SDK clients; they require n
 
 ## Known limitations
 
-- No Spring Boot client, route, or other backend code is added in this phase; the integration contract above is proposed.
-- Workflow generation returns an unpersisted definition candidate only; Spring Boot orchestration, persistence, optimization, execution analysis, and autonomous execution are not implemented in this service.
+- Spring Boot integration is implemented for workflow drafts, assistant responses, failure explanations, and optimization; provider generation still returns candidates/analysis for Spring to validate and use. FastAPI never persists, publishes, or executes workflows.
 - Service authentication uses one shared secret and is not sufficient alone for production deployment.
-- The service has no application-level request concurrency limit, distributed rate limiting, or quota/budget accounting; deploy behind appropriately sized ingress and enforce operational limits there.
+- FastAPI does not receive user or tenant identities and therefore does not implement per-user/per-tenant quotas; the current Spring integration enforces request and concurrency quotas before forwarding. Provider-wide budgets and infrastructure-level controls remain deployment responsibilities.
 - Gemini free-tier quotas and data-use terms are controlled by Google and can change; confirm the selected project is genuinely on the unpaid tier and has no billing account linked before using it.
 - OpenAI remains packaged only as an optional explicit provider; it is never selected by default and is never a fallback for Gemini.
 - Automatic provider retries are disabled; any retry policy must be deliberately bounded and implemented by the authorized caller.
